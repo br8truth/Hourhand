@@ -78,6 +78,9 @@ public final class BackupManager {
     }
 
     private static func resolveDefaultBackupTarget(localFallback: URL) -> (url: URL, isICloud: Bool) {
+        if HourhandPaths.customDataDirectory != nil {
+            return (localFallback, false)
+        }
         var isDir: ObjCBool = false
         let root = HourhandPaths.iCloudDriveRoot
         let hasUbiquityToken = FileManager.default.ubiquityIdentityToken != nil

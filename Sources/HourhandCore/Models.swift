@@ -155,7 +155,7 @@ public struct AutomationRule: Identifiable, Codable, Equatable, Hashable, Sendab
     public var includeSpawnedWorkers: Bool
     public var clientId: String
     public var taskId: String
-    public var idleGraceSeconds: Int // default 300 (5 min)
+    public var idleGraceSeconds: Int // default 45s
     public var roundingMinutes: Int // default 15
     public var isEnabled: Bool
     public var createdAt: Date
@@ -170,7 +170,7 @@ public struct AutomationRule: Identifiable, Codable, Equatable, Hashable, Sendab
         includeSpawnedWorkers: Bool = true,
         clientId: String,
         taskId: String,
-        idleGraceSeconds: Int = 300,
+        idleGraceSeconds: Int = 45,
         roundingMinutes: Int = 15,
         isEnabled: Bool = true,
         createdAt: Date = Date(),
@@ -688,7 +688,19 @@ public struct WatcherStatus: Codable, Equatable, Sendable {
 // MARK: - App Paths
 
 public enum HourhandPaths {
+    public static var customDataDirectory: URL? {
+        guard let raw = ProcessInfo.processInfo.environment["HOURHAND_DATA_DIR"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
     public static var appSupportDirectory: URL {
+        if let custom = customDataDirectory {
+            return custom
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         return base.appendingPathComponent("Hourhand", isDirectory: true)
     }
@@ -711,6 +723,9 @@ public enum HourhandPaths {
     }
 
     public static var preferredBackupDirectory: (url: URL, isICloud: Bool) {
+        if customDataDirectory != nil {
+            return (appSupportDirectory.appendingPathComponent("Backups", isDirectory: true), false)
+        }
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: iCloudDriveRoot.path, isDirectory: &isDir), isDir.boolValue {
             return (iCloudDriveRoot.appendingPathComponent("HourhandBackups", isDirectory: true), true)

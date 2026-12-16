@@ -928,7 +928,7 @@ public final class HourhandStore {
         includeSpawnedWorkers: Bool = true,
         clientId: String,
         taskId: String,
-        idleGraceSeconds: Int = 300,
+        idleGraceSeconds: Int = 45,
         roundingMinutes: Int = 15,
         isEnabled: Bool = true
     ) throws -> AutomationRule {

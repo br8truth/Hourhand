@@ -235,25 +235,52 @@ def safe_glob_match(text: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(text, collapsed)
 
 
+_ACTIVE_AGENT_STATES = {"working", "running", "streaming", "in_progress"}
+_INACTIVE_AGENT_STATES = {
+    "idle", "waiting", "ready", "done", "stopped", "inactive",
+    "completed", "finished", "paused", "error", "failed",
+    "cancelled", "canceled", "exited",
+}
+DEFAULT_IDLE_GRACE_SECONDS = 45
+
+
+def is_agent_working(agent: dict) -> bool:
+    """Return True ONLY when an agent is genuinely running/working/streaming."""
+    if not isinstance(agent, dict):
+        return False
+    if agent.get("interrupted") is True:
+        return False
+
+    main_agent = agent.get("mainAgent")
+    activity = agent.get("activity")
+    candidates = [
+        agent.get("state"),
+        main_agent.get("state") if isinstance(main_agent, dict) else None,
+        agent.get("status"),
+        activity.get("status") if isinstance(activity, dict) else None,
+    ]
+    for raw in candidates:
+        if not isinstance(raw, str):
+            continue
+        norm = raw.strip().lower()
+        if not norm:
+            continue
+        if norm in _INACTIVE_AGENT_STATES:
+            return False
+        if norm in _ACTIVE_AGENT_STATES:
+            return True
+    return False
+
+
 def is_worktree_working(wt: dict) -> bool:
     if not isinstance(wt, dict):
         return False
-    if (wt.get("status") or "").lower() == "working":
-        return True
-    for agent in wt.get("agents") or []:
-        if not isinstance(agent, dict):
-            continue
-        if (agent.get("state") or "").lower() == "working":
-            return True
-        if (agent.get("status") or "").lower() == "working":
-            return True
-        main_agent = agent.get("mainAgent") or {}
-        if isinstance(main_agent, dict) and (main_agent.get("state") or "").lower() == "working":
-            return True
-        activity = agent.get("activity") or {}
-        if isinstance(activity, dict) and (activity.get("status") or "").lower() == "working":
-            return True
-    return False
+    agents = [a for a in (wt.get("agents") or []) if isinstance(a, dict)]
+    if agents:
+        # When agents are reported, trust their live turn state rather than a potentially stale worktree status.
+        return any(is_agent_working(agent) for agent in agents)
+    wt_status = (wt.get("status") or "").strip().lower()
+    return wt_status in _ACTIVE_AGENT_STATES
 
 
 def worktree_matches_rule(wt: dict, rule: dict) -> bool:
@@ -932,14 +959,8 @@ def collect_rule_session_snippets(
         for agent in wt.get("agents") or []:
             if not isinstance(agent, dict):
                 continue
-            main_agent = agent.get("mainAgent") or {}
             activity = agent.get("activity") or {}
-            agent_working = (
-                (agent.get("state") or "").lower() == "working"
-                or (agent.get("status") or "").lower() == "working"
-                or (isinstance(main_agent, dict) and (main_agent.get("state") or "").lower() == "working")
-                or (isinstance(activity, dict) and (activity.get("status") or "").lower() == "working")
-            )
+            agent_working = is_agent_working(agent)
             agent_ts = max(
                 (
                     v for v in (
@@ -1135,9 +1156,9 @@ def poll_once(state: dict):
         client_name = rule["clientName"]
         task_name = rule["taskName"]
         try:
-            idle_grace = max(0, int(rule.get("idleGraceSeconds", 300)))
+            idle_grace = max(0, int(rule.get("idleGraceSeconds", DEFAULT_IDLE_GRACE_SECONDS)))
         except (ValueError, TypeError):
-            idle_grace = 300
+            idle_grace = DEFAULT_IDLE_GRACE_SECONDS
         try:
             rounding = max(0, int(rule.get("roundingMinutes", 15)))
         except (ValueError, TypeError):
@@ -1332,12 +1353,13 @@ def poll_once(state: dict):
                             rs["sessionSnippets"] = []
                             _RUNTIME_STATE["idleSinceMono"].pop(rule_id, None)
                             if stop_out.startswith("STOPPED"):
+                                idle_label = f"{trim_sec // 60}m" if trim_sec >= 60 else f"{trim_sec}s"
                                 append_event(
                                     state,
                                     rule_name,
                                     display_bot,
                                     "stopped",
-                                    f"Stopped after {trim_sec // 60}m idle (trimmed {trim_sec}s) · {summary_note}",
+                                    f"Stopped after {idle_label} idle (trimmed {trim_sec}s) · {summary_note}",
                                 )
                         elif err_stop:
                             log_error_dedup(f"stop error (rc={rc_stop}): {err_stop}")

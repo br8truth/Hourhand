@@ -636,8 +636,7 @@ private struct LiveTimerToolbarPill: View {
             HStack(spacing: 8) {
                 LiveStatusDot(
                     color: Color(hex: clientColorHex),
-                    isPaused: primary.isPaused,
-                    size: 7
+                    isPaused: primary.isPaused
                 )
                 LiveElapsedClock(
                     entry: primary,
@@ -690,61 +689,25 @@ struct TactileCircleButtonStyle: ButtonStyle {
     }
 }
 
-private struct LiveStatusBreathingHalo: View {
-    @Environment(\.controlActiveState) private var controlActiveState
-    let color: Color
-    let diameter: CGFloat
-    @State private var isBreathing = false
-
-    private var shouldAnimate: Bool {
-        controlActiveState != .inactive
-    }
-
-    var body: some View {
-        Circle()
-            .fill(color.opacity(isBreathing && shouldAnimate ? 0.36 : 0.14))
-            .frame(width: diameter, height: diameter)
-            .animation(
-                shouldAnimate ? .easeInOut(duration: 1.35).repeatForever(autoreverses: true) : .default,
-                value: isBreathing
-            )
-            .onAppear {
-                isBreathing = shouldAnimate
-            }
-            .onChange(of: shouldAnimate) { _, active in
-                isBreathing = active
-            }
-    }
-}
-
 struct LiveStatusDot: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let color: Color
     let isPaused: Bool
-    var size: CGFloat = 7
+    var size: CGFloat = 8
 
     var body: some View {
-        let frameSize = max(16, ceil(size * 2.2))
-        let haloSize = max(14, size * 2)
-        ZStack(alignment: .center) {
+        Group {
             if isPaused {
                 Circle()
-                    .strokeBorder(color.opacity(0.85), lineWidth: 1.5)
-                    .frame(width: size + 2, height: size + 2)
-                    .transition(.opacity)
+                    .strokeBorder(color.opacity(0.8), lineWidth: 1.5)
+                    .frame(width: size, height: size)
             } else {
-                if !reduceMotion {
-                    LiveStatusBreathingHalo(color: color, diameter: haloSize)
-                        .transition(.opacity)
-                }
                 Circle()
                     .fill(color)
                     .frame(width: size, height: size)
-                    .transition(.opacity)
+                    .shadow(color: color.opacity(0.65), radius: 3.5)
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isPaused)
-        .frame(width: frameSize, height: frameSize)
+        .frame(width: 14, height: 14, alignment: .center)
     }
 }
 
@@ -1054,8 +1017,7 @@ private struct WHTimeEntryRow: View {
                                 )
                                 LiveStatusDot(
                                     color: Color(hex: hex),
-                                    isPaused: entry.isPaused,
-                                    size: 7
+                                    isPaused: entry.isPaused
                                 )
                                 .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
                                 .accessibilityHidden(true)
@@ -1296,8 +1258,7 @@ private struct ActiveTimersPopover: View {
                 HStack(spacing: 10) {
                     LiveStatusDot(
                         color: Color(hex: client?.colorHex ?? "#00B4D8"),
-                        isPaused: entry.isPaused,
-                        size: 7
+                        isPaused: entry.isPaused
                     )
                     VStack(alignment: .leading, spacing: 2) {
                         Text(displayName)

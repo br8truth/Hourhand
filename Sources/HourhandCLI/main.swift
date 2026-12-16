@@ -638,7 +638,7 @@ func run() throws {
                     includeSpawnedWorkers: r.includeSpawnedWorkers ?? true,
                     clientId: client.id,
                     taskId: task.id,
-                    idleGraceSeconds: r.idleGraceSeconds ?? 300,
+                    idleGraceSeconds: r.idleGraceSeconds ?? 45,
                     roundingMinutes: r.roundingMinutes ?? 15,
                     isEnabled: r.isEnabled ?? true
                 )
@@ -655,7 +655,7 @@ func run() throws {
                 exit(1)
             }
             let includeWorkers = (args.string("include-workers") ?? "true").lowercased() != "false"
-            let idleGrace = try args.validatedInt("idle-grace", min: 0) ?? 300
+            let idleGrace = try args.validatedInt("idle-grace", min: 0) ?? 45
             let rounding = try args.validatedInt("rounding", min: 0) ?? 15
             let rule = try store.ensureAutomationRule(
                 name: args.string("rule-name") ?? "Auto · \(botPattern)",

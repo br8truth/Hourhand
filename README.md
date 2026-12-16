@@ -4,6 +4,18 @@ A native macOS 26+ time tracker built with SwiftUI Liquid Glass, animated percep
 
 Inspired by native macOS time trackers and designed from the ground up for macOS 26 Tahoe with zero external Swift package dependencies.
 
+<p align="center">
+  <img src="docs/screenshots/timelog.png" alt="Hourhand Time Log — macOS 26 Liquid Glass UI with live active timer, multi-day entries, and Auto-tracked badges" width="900" />
+</p>
+
+## Screenshots
+
+| **Time Log & Active Timer** | **Interactive Period Analytics** |
+| :---: | :---: |
+| ![Time Log](docs/screenshots/timelog.png) | ![Analytics](docs/screenshots/analytics.png) |
+| **Live Export Preview & Custom Columns** | **Themes, Appearance & Durability Vault** |
+| ![Export](docs/screenshots/export.png) | ![Settings](docs/screenshots/settings.png) |
+
 ## Features
 
 - **macOS 26+ Liquid Glass UI** — Native SwiftUI interface with unified Liquid Glass toolbars, menu bar timer extra, quick switcher (`⌘K`), inline time-entry editor popovers, and undo/redo support (`⌘Z` / `⇧⌘Z`).

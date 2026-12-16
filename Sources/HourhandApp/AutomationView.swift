@@ -193,7 +193,13 @@ private struct WHAutomationRuleRow: View {
         let task = vm.task(for: rule.taskId)
         let rawTaskName = task?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let effectiveRate = task?.hourlyRateOverride ?? client?.defaultHourlyRate ?? 0
-        let clientSummary = "\(client?.name ?? "Client") (\(vm.formatRate(effectiveRate))) · \(rule.idleGraceSeconds / 60)m idle grace"
+        let graceLabel: String = {
+            let s = max(0, rule.idleGraceSeconds)
+            if s < 60 { return "\(s)s" }
+            if s % 60 == 0 { return "\(s / 60)m" }
+            return "\(s / 60)m \(s % 60)s"
+        }()
+        let clientSummary = "\(client?.name ?? "Client") (\(vm.formatRate(effectiveRate))) · \(graceLabel) idle grace"
         let subtitle = rawTaskName.isEmpty ? clientSummary : "\(rawTaskName) · \(clientSummary)"
 
         HStack(spacing: 12) {
@@ -451,7 +457,7 @@ struct RuleEditorPopover: View {
     @State private var includeSpawnedWorkers: Bool
     @State private var clientId: String
     @State private var taskId: String
-    @State private var idleGraceMinutes: Int
+    @State private var idleGraceSeconds: Int
     @State private var roundingMinutes: Int
     @State private var isEnabled: Bool
 
@@ -473,7 +479,7 @@ struct RuleEditorPopover: View {
             _includeSpawnedWorkers = State(initialValue: existing.includeSpawnedWorkers)
             _clientId = State(initialValue: existing.clientId)
             _taskId = State(initialValue: existing.taskId)
-            _idleGraceMinutes = State(initialValue: max(1, existing.idleGraceSeconds / 60))
+            _idleGraceSeconds = State(initialValue: max(15, existing.idleGraceSeconds))
             _roundingMinutes = State(initialValue: existing.roundingMinutes)
             _isEnabled = State(initialValue: existing.isEnabled)
         } else {
@@ -483,7 +489,7 @@ struct RuleEditorPopover: View {
             _includeSpawnedWorkers = State(initialValue: true)
             _clientId = State(initialValue: "")
             _taskId = State(initialValue: "")
-            _idleGraceMinutes = State(initialValue: 5)
+            _idleGraceSeconds = State(initialValue: 45)
             _roundingMinutes = State(initialValue: 15)
             _isEnabled = State(initialValue: true)
         }
@@ -643,7 +649,11 @@ struct RuleEditorPopover: View {
 
                     HStack(spacing: 6) {
                         Button {
-                            if idleGraceMinutes > 1 { idleGraceMinutes -= 1 }
+                            if idleGraceSeconds > 60 {
+                                idleGraceSeconds = max(60, idleGraceSeconds - 60)
+                            } else if idleGraceSeconds > 15 {
+                                idleGraceSeconds = max(15, idleGraceSeconds - 15)
+                            }
                         } label: {
                             Image(systemName: "minus")
                                 .font(.system(size: 11, weight: .semibold))
@@ -658,17 +668,21 @@ struct RuleEditorPopover: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .disabled(idleGraceMinutes <= 1)
-                        .opacity(idleGraceMinutes <= 1 ? 0.45 : 1.0)
+                        .disabled(idleGraceSeconds <= 15)
+                        .opacity(idleGraceSeconds <= 15 ? 0.45 : 1.0)
                         .accessibilityLabel("Decrease idle grace")
 
-                        Text("\(idleGraceMinutes) min")
+                        Text(idleGraceSeconds < 60 ? "\(idleGraceSeconds) sec" : (idleGraceSeconds % 60 == 0 ? "\(idleGraceSeconds / 60) min" : "\(idleGraceSeconds / 60)m \(idleGraceSeconds % 60)s"))
                             .font(.system(size: 14, weight: .medium))
                             .monospacedDigit()
-                            .frame(minWidth: 52, alignment: .center)
+                            .frame(minWidth: 56, alignment: .center)
 
                         Button {
-                            if idleGraceMinutes < 30 { idleGraceMinutes += 1 }
+                            if idleGraceSeconds < 60 {
+                                idleGraceSeconds = min(60, idleGraceSeconds + 15)
+                            } else if idleGraceSeconds < 1800 {
+                                idleGraceSeconds = min(1800, idleGraceSeconds + 60)
+                            }
                         } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 11, weight: .semibold))
@@ -683,8 +697,8 @@ struct RuleEditorPopover: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .disabled(idleGraceMinutes >= 30)
-                        .opacity(idleGraceMinutes >= 30 ? 0.45 : 1.0)
+                        .disabled(idleGraceSeconds >= 1800)
+                        .opacity(idleGraceSeconds >= 1800 ? 0.45 : 1.0)
                         .accessibilityLabel("Increase idle grace")
                     }
                 }
@@ -770,7 +784,7 @@ struct RuleEditorPopover: View {
                 includeSpawnedWorkers = existing.includeSpawnedWorkers
                 clientId = existing.clientId
                 taskId = existing.taskId
-                idleGraceMinutes = max(1, existing.idleGraceSeconds / 60)
+                idleGraceSeconds = max(15, existing.idleGraceSeconds)
                 roundingMinutes = existing.roundingMinutes
                 isEnabled = existing.isEnabled
             } else {
@@ -780,7 +794,7 @@ struct RuleEditorPopover: View {
                 includeSpawnedWorkers = true
                 clientId = vm.activeClients.first?.id ?? ""
                 taskId = visibleTasks(for: clientId).first?.id ?? ""
-                idleGraceMinutes = 5
+                idleGraceSeconds = 45
                 roundingMinutes = defaultRoundingMinutes
                 isEnabled = true
                 DispatchQueue.main.async {
@@ -808,7 +822,7 @@ struct RuleEditorPopover: View {
         rule.includeSpawnedWorkers = includeSpawnedWorkers
         rule.clientId = clientId
         rule.taskId = taskId
-        rule.idleGraceSeconds = idleGraceMinutes * 60
+        rule.idleGraceSeconds = idleGraceSeconds
         rule.roundingMinutes = roundingMinutes
         rule.isEnabled = isEnabled
         vm.saveRule(rule)

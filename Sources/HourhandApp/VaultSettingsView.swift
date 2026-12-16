@@ -341,7 +341,13 @@ private struct SettingsAutomationRuleRow: View {
         let task = vm.task(for: rule.taskId)
         let rawTaskName = task?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let effectiveRate = task?.hourlyRateOverride ?? client?.defaultHourlyRate ?? 0
-        let clientSummary = "\(client?.name ?? "Client") (\(vm.formatRate(effectiveRate))) · \(rule.idleGraceSeconds / 60)m idle grace"
+        let graceLabel: String = {
+            let s = max(0, rule.idleGraceSeconds)
+            if s < 60 { return "\(s)s" }
+            if s % 60 == 0 { return "\(s / 60)m" }
+            return "\(s / 60)m \(s % 60)s"
+        }()
+        let clientSummary = "\(client?.name ?? "Client") (\(vm.formatRate(effectiveRate))) · \(graceLabel) idle grace"
         let subtitle = rawTaskName.isEmpty ? clientSummary : "\(rawTaskName) · \(clientSummary)"
 
         HStack(spacing: 10) {
