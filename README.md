@@ -8,7 +8,39 @@ Inspired by native macOS time trackers and designed from the ground up for macOS
   <img src="docs/screenshots/timelog.png" alt="Hourhand Time Log — macOS 26 Liquid Glass UI with live active timer, multi-day entries, and Auto-tracked badges" width="900" />
 </p>
 
-## Quick Install (macOS)
+## Download for macOS
+
+<p align="center">
+  <a href="https://github.com/br8truth/Hourhand/releases/latest/download/Hourhand-1.0.0-arm64.dmg">
+    <img src="https://img.shields.io/badge/Download_for_macOS-Hourhand_v1.0.0_(.dmg)-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Hourhand v1.0.0 for macOS (.dmg)" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/br8truth/Hourhand/releases/latest/download/Hourhand-1.0.0-arm64.dmg"><strong>Direct Download: Hourhand-1.0.0-arm64.dmg</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/br8truth/Hourhand/releases/latest">All Releases &amp; SHA-256 Checksum</a>
+  <br />
+  <sub>Requires macOS 26.0+ (Tahoe) on Apple Silicon. Includes <code>hourhand-cli</code> bundled inside <code>Hourhand.app/Contents/Helpers/</code>.</sub>
+</p>
+
+### Install in 3 Steps
+
+1. **Download** [`Hourhand-1.0.0-arm64.dmg`](https://github.com/br8truth/Hourhand/releases/latest/download/Hourhand-1.0.0-arm64.dmg).
+2. **Open the `.dmg`** and drag **Hourhand** into your **Applications** folder.
+3. **First launch:** Because the prebuilt `.dmg` is ad-hoc signed (not notarized with a paid Apple Developer ID), macOS Gatekeeper may warn on first open. Either **Right-click → Open** on `/Applications/Hourhand.app`, or clear the quarantine attribute in Terminal:
+   ```bash
+   xattr -cr /Applications/Hourhand.app
+   ```
+
+> **Optional CLI symlink:** To use the bundled `hourhand-cli` from your terminal, symlink it onto your `PATH`:
+> ```bash
+> mkdir -p ~/.local/bin && ln -sf /Applications/Hourhand.app/Contents/Helpers/hourhand-cli ~/.local/bin/hourhand-cli
+> ```
+
+---
+
+### Or Build from Source
 
 Install Hourhand on **macOS 26+ (Tahoe)** with a single command (requires Xcode Command Line Tools — `xcode-select --install`):
 
@@ -23,7 +55,7 @@ This builds Release binaries from source and installs:
 
 > Want to inspect the script before running it? Read [`install.sh`](./install.sh) directly.
 
-### Manual Clone & Build
+#### Manual Clone & Build
 
 Prefer to clone and build yourself?
 
@@ -33,7 +65,13 @@ cd Hourhand
 ./Scripts/bundle-app.sh
 ```
 
-> **Note:** On macOS setups with Command Line Tools only (without full Xcode), `bundle-app.sh` automatically selects `/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` if present. To sign with a custom Developer ID certificate instead of ad-hoc signing, set `HOURHAND_CODESIGN_IDENTITY="Developer ID Application: ..."`.
+To package a standalone drag-to-Applications `.dmg` installer yourself:
+
+```bash
+./Scripts/build-dmg.sh --version 1.0.0
+```
+
+> **Note:** On macOS setups with Command Line Tools only (without full Xcode), `bundle-app.sh` and `build-dmg.sh` automatically select `/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` if present. To sign with a custom Developer ID certificate instead of ad-hoc signing, set `HOURHAND_CODESIGN_IDENTITY="Developer ID Application: ..."`.
 
 ## Screenshots
 
@@ -153,6 +191,7 @@ Hourhand/
 │   └── HourhandCLI/         # Companion CLI executable (`hourhand-cli`)
 │       └── main.swift
 ├── Scripts/
+│   ├── build-dmg.sh         # Release .dmg drag-to-Applications installer packager
 │   ├── bundle-app.sh        # Release build, icon generation, codesign, install
 │   ├── generate-icon.swift  # Procedural macOS HIG Concept B .icns & theme PNG generator
 │   ├── orca-watcher.py      # Optional Orca worktree auto-tracker daemon
