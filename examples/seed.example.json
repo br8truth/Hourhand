@@ -1,0 +1,46 @@
+{
+  "clients": [
+    {
+      "name": "Acme Corp",
+      "colorHex": "#6366f1",
+      "defaultHourlyRate": 150,
+      "roundingMinutes": 15,
+      "tasks": [
+        {
+          "name": "Feature Development"
+        },
+        {
+          "name": "Architecture Review",
+          "hourlyRateOverride": 175
+        }
+      ]
+    },
+    {
+      "name": "Globex",
+      "colorHex": "#10b981",
+      "defaultHourlyRate": 125,
+      "roundingMinutes": 15,
+      "tasks": [
+        {
+          "name": "Design Review"
+        },
+        {
+          "name": "Weekly Team Sync"
+        }
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "name": "Auto · MyBot",
+      "botPattern": "MyBot",
+      "worktreePattern": "",
+      "includeSpawnedWorkers": true,
+      "clientName": "Acme Corp",
+      "taskName": "Feature Development",
+      "idleGraceSeconds": 180,
+      "roundingMinutes": 15,
+      "isEnabled": true
+    }
+  ]
+}
