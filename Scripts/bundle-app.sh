@@ -73,7 +73,7 @@ cat > "$APP_STAGING/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -88,6 +88,26 @@ EOF
 
 sign_binary "$APP_STAGING"
 codesign --verify --deep --strict "$APP_STAGING"
+
+# Quit any running Hourhand.app BEFORE replacing the bundle on disk.
+# Replacing a running .app invalidates its on-disk code signature, causing macOS
+# ViewBridge / openAndSavePanelService to reject NSSavePanel with SecCode error 100002.
+WAS_RUNNING=0
+if pgrep -x "Hourhand" >/dev/null 2>&1; then
+    WAS_RUNNING=1
+    echo "==> Quitting running Hourhand.app before replacing bundle..."
+    osascript -e 'tell application id "com.hourhand.app" to quit' 2>/dev/null || true
+    for _ in $(seq 1 20); do
+        if ! pgrep -x "Hourhand" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.15
+    done
+    if pgrep -x "Hourhand" >/dev/null 2>&1; then
+        killall "Hourhand" 2>/dev/null || true
+        sleep 0.3
+    fi
+fi
 
 # Atomic-style swap so a mid-script failure never leaves /Applications/Hourhand.app missing
 if [ -e "$APP_DEST" ]; then
@@ -236,4 +256,9 @@ if [ "$ORCA_WATCHER_INSTALLED" = "1" ]; then
     echo "    LaunchAgent: $PLIST_PATH"
 else
     echo "    LaunchAgent: skipped (optional — Orca not installed)"
+fi
+
+if [ "$WAS_RUNNING" -eq 1 ]; then
+    echo "==> Relaunching $APP_DEST..."
+    open "$APP_DEST"
 fi

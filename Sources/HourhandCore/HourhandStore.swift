@@ -23,6 +23,7 @@ public enum StoreError: Error, LocalizedError {
     case entryNotStopped(String)
     case entryNotFromToday(String)
     case duplicateActiveTimer(String)
+    case invalidMerge(String)
     case recoveryFailed(String)
 
     public var errorDescription: String? {
@@ -35,6 +36,7 @@ public enum StoreError: Error, LocalizedError {
         case .entryNotStopped(let id): return "Time entry is already active: \(id)"
         case .entryNotFromToday(let id): return "Only today's ended entries can be resumed: \(id)"
         case .duplicateActiveTimer(let detail): return "An active timer is already running for \(detail)"
+        case .invalidMerge(let reason): return "Cannot merge time entries: \(reason)"
         case .recoveryFailed(let reason): return "Database recovery failed: \(reason)"
         }
     }
@@ -919,6 +921,162 @@ public final class HourhandStore {
         }
         notifyMutation()
         return restored
+    }
+
+    // MARK: - Drag-Merge Time Entries (Atomic Transaction + Undo)
+
+    /// Atomically merges `sourceId` into `targetId` inside a single SQLite transaction,
+    /// combining exact active working seconds across all 9 (stopped/running/paused) state combinations,
+    /// soft-deleting `source`, and flushing both `upsertEntry` and `softDeleteEntry` events to `EventLedger`.
+    @discardableResult
+    public func mergeTimeEntries(
+        sourceId: String,
+        targetId: String,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) throws -> (mergedTarget: TimeEntry, previousTarget: TimeEntry, deletedSource: TimeEntry) {
+        let result: (mergedTarget: TimeEntry, previousTarget: TimeEntry, deletedSource: TimeEntry) = try commitWithLedger { pending in
+            guard sourceId != targetId else {
+                throw StoreError.invalidMerge("Cannot merge a time entry into itself")
+            }
+            guard let source = try database.fetchTimeEntry(id: sourceId, includeDeleted: false) else {
+                throw StoreError.entryNotFound(sourceId)
+            }
+            guard let target = try database.fetchTimeEntry(id: targetId, includeDeleted: false) else {
+                throw StoreError.entryNotFound(targetId)
+            }
+            guard source.id != target.id else {
+                throw StoreError.invalidMerge("Cannot merge a time entry into itself")
+            }
+            guard source.clientId == target.clientId else {
+                throw StoreError.invalidMerge("Entries must belong to the same client")
+            }
+            guard calendar.isDate(source.startTime, inSameDayAs: target.startTime) else {
+                throw StoreError.invalidMerge("Entries must be on the same calendar day")
+            }
+
+            let sourceWork = source.rawDurationSeconds(at: now)
+            let targetWork = target.rawDurationSeconds(at: now)
+            let combinedWork = targetWork + sourceWork
+            let minStart = min(target.startTime, source.startTime)
+
+            let previousTarget = target
+            var merged = target
+
+            let targetIsStopped = target.endTime != nil
+            let sourceIsStopped = source.endTime != nil
+            let targetIsRunning = target.endTime == nil && !target.isPaused
+            let sourceIsRunning = source.endTime == nil && !source.isPaused
+            let targetIsPaused = target.endTime == nil && target.isPaused
+
+            if targetIsStopped && sourceIsStopped {
+                let maxEnd = max(target.endTime!, source.endTime!)
+                let span = maxEnd.timeIntervalSince(minStart)
+                if span >= combinedWork {
+                    merged.startTime = minStart
+                    merged.endTime = maxEnd
+                    merged.pausedSeconds = span - combinedWork
+                } else {
+                    merged.startTime = minStart
+                    merged.endTime = minStart.addingTimeInterval(combinedWork)
+                    merged.pausedSeconds = 0
+                }
+                merged.pausedAt = nil
+            } else if targetIsRunning || (targetIsStopped && sourceIsRunning) {
+                merged.endTime = nil
+                merged.pausedAt = nil
+                let span = now.timeIntervalSince(minStart)
+                if span >= combinedWork {
+                    merged.startTime = minStart
+                    merged.pausedSeconds = span - combinedWork
+                } else {
+                    merged.startTime = now.addingTimeInterval(-combinedWork)
+                    merged.pausedSeconds = 0
+                }
+            } else if targetIsPaused {
+                let anchor = target.pausedAt ?? now
+                merged.endTime = nil
+                merged.pausedAt = anchor
+                let span = anchor.timeIntervalSince(minStart)
+                if span >= combinedWork {
+                    merged.startTime = minStart
+                    merged.pausedSeconds = span - combinedWork
+                } else {
+                    merged.startTime = anchor.addingTimeInterval(-combinedWork)
+                    merged.pausedSeconds = 0
+                }
+            } else {
+                // Target is STOPPED and source is PAUSED
+                let maxEnd = max(target.endTime!, source.pausedAt ?? now)
+                let span = maxEnd.timeIntervalSince(minStart)
+                if span >= combinedWork {
+                    merged.startTime = minStart
+                    merged.endTime = maxEnd
+                    merged.pausedSeconds = span - combinedWork
+                } else {
+                    merged.startTime = minStart
+                    merged.endTime = minStart.addingTimeInterval(combinedWork)
+                    merged.pausedSeconds = 0
+                }
+                merged.pausedAt = nil
+            }
+
+            merged.updatedAt = now
+
+            var deletedSource = source
+            deletedSource.deletedAt = now
+            deletedSource.updatedAt = now
+
+            try database.upsertTimeEntry(merged)
+            try database.upsertTimeEntry(deletedSource)
+            pending.append(try ledger.makeEvent(type: .upsertEntry, entityType: "time_entry", entityId: merged.id, entity: merged))
+            pending.append(try ledger.makeEvent(type: .softDeleteEntry, entityType: "time_entry", entityId: deletedSource.id, entity: deletedSource))
+
+            return (mergedTarget: merged, previousTarget: previousTarget, deletedSource: deletedSource)
+        }
+        notifyMutation()
+        return result
+    }
+
+    @discardableResult
+    public func mergeTimeEntries(
+        sourceId: UUID,
+        targetId: UUID,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) throws -> (mergedTarget: TimeEntry, previousTarget: TimeEntry, deletedSource: TimeEntry) {
+        try mergeTimeEntries(
+            sourceId: sourceId.uuidString,
+            targetId: targetId.uuidString,
+            now: now,
+            calendar: calendar
+        )
+    }
+
+    /// Atomically undoes a previous `mergeTimeEntries` call by restoring `previousTarget`
+    /// and un-deleting `deletedSourceId` in one SQLite transaction + EventLedger batch.
+    public func undoMergeTimeEntries(previousTarget: TimeEntry, deletedSourceId: String, now: Date = Date()) throws {
+        try commitWithLedger { pending in
+            guard var source = try database.fetchTimeEntry(id: deletedSourceId, includeDeleted: true) else {
+                throw StoreError.entryNotFound(deletedSourceId)
+            }
+            var restoredTarget = previousTarget
+            restoredTarget.deletedAt = nil
+            restoredTarget.updatedAt = now
+
+            source.deletedAt = nil
+            source.updatedAt = now
+
+            try database.upsertTimeEntry(restoredTarget)
+            try database.upsertTimeEntry(source)
+            pending.append(try ledger.makeEvent(type: .upsertEntry, entityType: "time_entry", entityId: restoredTarget.id, entity: restoredTarget))
+            pending.append(try ledger.makeEvent(type: .restoreEntry, entityType: "time_entry", entityId: source.id, entity: source))
+        }
+        notifyMutation()
+    }
+
+    public func undoMergeTimeEntries(previousTarget: TimeEntry, deletedSourceId: UUID, now: Date = Date()) throws {
+        try undoMergeTimeEntries(previousTarget: previousTarget, deletedSourceId: deletedSourceId.uuidString, now: now)
     }
 
     // MARK: - Automation Rules CRUD

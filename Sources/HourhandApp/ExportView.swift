@@ -1308,68 +1308,90 @@ struct ExportView: View {
         let formatSnapshot = format
         let referenceDate = vm.now
         let periodLabelSnapshot = period.displayLabel
-
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [exportContentType]
-        panel.nameFieldStringValue = ReportExporter.suggestedFilename(
+        let contentType = exportContentType
+        let suggestedName = ReportExporter.suggestedFilename(
             entries: entriesSnapshot,
             clientsById: clientsSnapshot,
             periodLabel: periodLabelSnapshot,
             format: formatSnapshot
         )
-        panel.canCreateDirectories = true
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let count = entriesSnapshot.count
-        let filename = url.lastPathComponent
+        if showFilterPopover {
+            showFilterPopover = false
+        }
 
-        Task.detached(priority: .userInitiated) {
-            do {
-                let payload: Data
-                switch formatSnapshot {
-                case .csv:
-                    let csv = ReportExporter.generateTimesheetCSV(
-                        entries: entriesSnapshot,
-                        clientsById: clientsSnapshot,
-                        tasksById: tasksSnapshot,
-                        options: optionsSnapshot,
-                        referenceDate: referenceDate
-                    )
-                    payload = Data(csv.utf8)
-                case .json:
-                    payload = try ReportExporter.generateJSON(
-                        entries: entriesSnapshot,
-                        clientsById: clientsSnapshot,
-                        tasksById: tasksSnapshot,
-                        options: optionsSnapshot,
-                        referenceDate: referenceDate
-                    )
-                case .pdf:
-                    payload = ReportExporter.generatePDF(
-                        entries: entriesSnapshot,
-                        clientsById: clientsSnapshot,
-                        tasksById: tasksSnapshot,
-                        options: optionsSnapshot,
-                        referenceDate: referenceDate
-                    )
-                case .summary:
-                    let txt = ReportExporter.generateSummary(
-                        entries: entriesSnapshot,
-                        clientsById: clientsSnapshot,
-                        tasksById: tasksSnapshot,
-                        options: optionsSnapshot,
-                        referenceDate: referenceDate
-                    )
-                    payload = Data(txt.utf8)
+        // Present NSSavePanel asynchronously on the next main run-loop turn so any
+        // active SwiftUI transaction or dismissing Filter popover finishes cleanly
+        // (avoids NSCGSTransactionCreatedDuringCommitError and blocked modal loops).
+        DispatchQueue.main.async {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [contentType]
+            panel.nameFieldStringValue = suggestedName
+            panel.canCreateDirectories = true
+
+            let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+                guard response == .OK, let url = panel.url else { return }
+                let count = entriesSnapshot.count
+                let filename = url.lastPathComponent
+
+                Task.detached(priority: .userInitiated) {
+                    do {
+                        let payload: Data
+                        switch formatSnapshot {
+                        case .csv:
+                            let csv = ReportExporter.generateTimesheetCSV(
+                                entries: entriesSnapshot,
+                                clientsById: clientsSnapshot,
+                                tasksById: tasksSnapshot,
+                                options: optionsSnapshot,
+                                referenceDate: referenceDate
+                            )
+                            payload = Data(csv.utf8)
+                        case .json:
+                            payload = try ReportExporter.generateJSON(
+                                entries: entriesSnapshot,
+                                clientsById: clientsSnapshot,
+                                tasksById: tasksSnapshot,
+                                options: optionsSnapshot,
+                                referenceDate: referenceDate
+                            )
+                        case .pdf:
+                            payload = ReportExporter.generatePDF(
+                                entries: entriesSnapshot,
+                                clientsById: clientsSnapshot,
+                                tasksById: tasksSnapshot,
+                                options: optionsSnapshot,
+                                referenceDate: referenceDate
+                            )
+                        case .summary:
+                            let txt = ReportExporter.generateSummary(
+                                entries: entriesSnapshot,
+                                clientsById: clientsSnapshot,
+                                tasksById: tasksSnapshot,
+                                options: optionsSnapshot,
+                                referenceDate: referenceDate
+                            )
+                            payload = Data(txt.utf8)
+                        }
+                        try payload.write(to: url, options: [.atomic])
+                        await MainActor.run {
+                            vm.showToast("Exported \(count) entries to \(filename)")
+                        }
+                    } catch {
+                        await MainActor.run {
+                            vm.errorMessage = error.localizedDescription
+                        }
+                    }
                 }
-                try payload.write(to: url, options: [.atomic])
-                await MainActor.run {
-                    vm.showToast("Exported \(count) entries to \(filename)")
-                }
-            } catch {
-                await MainActor.run {
-                    vm.errorMessage = error.localizedDescription
-                }
+            }
+
+            let hostWindow = [NSApp.mainWindow, NSApp.keyWindow]
+                .compactMap { $0 }
+                .first { $0.isVisible && $0.canBecomeMain && $0.attachedSheet == nil }
+            if let window = hostWindow {
+                panel.beginSheetModal(for: window, completionHandler: handleResponse)
+            } else {
+                panel.begin(completionHandler: handleResponse)
             }
         }
     }

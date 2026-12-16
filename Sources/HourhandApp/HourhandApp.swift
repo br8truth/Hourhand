@@ -1,13 +1,18 @@
 import SwiftUI
 import AppKit
+import Combine
 import HourhandCore
 
 @main
 struct HourhandApp: App {
-    @StateObject private var vm = AppViewModel()
+    @StateObject private var vm: AppViewModel
+    private let menuBarClock: MenuBarClockModel
     @Environment(\.openWindow) private var openWindow
 
     init() {
+        let viewModel = AppViewModel()
+        _vm = StateObject(wrappedValue: viewModel)
+        menuBarClock = MenuBarClockModel(vm: viewModel)
         DispatchQueue.main.async {
             AppIconManager.applyFromDefaults()
         }
@@ -148,8 +153,7 @@ struct HourhandApp: App {
             })
             .environmentObject(vm)
         } label: {
-            MenuBarLabelView()
-                .environmentObject(vm)
+            MenuBarLabelView(clock: menuBarClock)
         }
         .menuBarExtraStyle(.window)
     }
@@ -180,26 +184,108 @@ private enum MenuBarIconCache {
     }
 }
 
-struct MenuBarLabelView: View {
-    @EnvironmentObject var vm: AppViewModel
+@MainActor
+final class MenuBarClockModel: ObservableObject {
+    @Published private(set) var displayText: String = ""
+    @Published private(set) var hasActiveEntry: Bool = false
+    @Published private(set) var isPaused: Bool = false
+    @Published private(set) var colorHex: String = "#007aff"
 
-    private func formatHoursMinutes(_ seconds: Double) -> String {
-        let totalMinutes = max(0, Int(seconds / 60.0))
-        return String(format: "%d:%02d", totalMinutes / 60, totalMinutes % 60)
+    private var primaryEntry: TimeEntry?
+    private var activeCount: Int = 0
+    private var timer: Timer?
+    private var cancellable: AnyCancellable?
+
+    init(vm: AppViewModel) {
+        sync(activeEntries: vm.activeEntries, clients: vm.clients)
+        cancellable = Publishers.CombineLatest(vm.$activeEntries, vm.$clients)
+            .sink { [weak self] activeEntries, clients in
+                self?.sync(activeEntries: activeEntries, clients: clients)
+            }
     }
+
+    deinit {
+        timer?.invalidate()
+    }
+
+    func sync(activeEntries: [TimeEntry], clients: [Client]) {
+        let primary = activeEntries.first(where: { $0.isRunning }) ?? activeEntries.first
+        primaryEntry = primary
+        activeCount = activeEntries.count
+
+        guard let primary else {
+            stopTimer()
+            if hasActiveEntry { hasActiveEntry = false }
+            if isPaused { isPaused = false }
+            if !displayText.isEmpty { displayText = "" }
+            return
+        }
+
+        let nextColorHex = clients.first(where: { $0.id == primary.clientId })?.colorHex ?? "#007aff"
+        let nextIsPaused = primary.isPaused
+
+        if !hasActiveEntry { hasActiveEntry = true }
+        if isPaused != nextIsPaused { isPaused = nextIsPaused }
+        if colorHex != nextColorHex { colorHex = nextColorHex }
+
+        refreshDisplayText(at: Date())
+
+        if primary.isRunning {
+            startTimerIfNeeded()
+        } else {
+            stopTimer()
+        }
+    }
+
+    private func startTimerIfNeeded() {
+        guard timer == nil else { return }
+        let newTimer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.tick()
+            }
+        }
+        newTimer.tolerance = 0.1
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func tick() {
+        guard let primary = primaryEntry, primary.isRunning else {
+            stopTimer()
+            return
+        }
+        refreshDisplayText(at: Date())
+    }
+
+    private func refreshDisplayText(at now: Date) {
+        guard let primary = primaryEntry else {
+            if !displayText.isEmpty { displayText = "" }
+            return
+        }
+        let refDate = primary.isPaused ? (primary.pausedAt ?? now) : now
+        let clock = HourhandFormatting.formatCompactClock(primary.rawDurationSeconds(at: refDate))
+        let formatted = activeCount > 1 ? "\(activeCount) · \(clock)" : clock
+        if displayText != formatted {
+            displayText = formatted
+        }
+    }
+}
+
+struct MenuBarLabelView: View {
+    @ObservedObject var clock: MenuBarClockModel
 
     var body: some View {
         HStack(spacing: 5) {
-            if let primary = vm.activeEntry {
-                let client = vm.client(for: primary.clientId)
-                let colorHex = client?.colorHex ?? "#007aff"
-                let refDate = primary.isPaused ? (primary.pausedAt ?? vm.now) : vm.now
-                let hm = formatHoursMinutes(primary.rawDurationSeconds(at: refDate))
-
-                Image(nsImage: MenuBarIconCache.activeIcon(isPaused: primary.isPaused, colorHex: colorHex))
+            if clock.hasActiveEntry {
+                Image(nsImage: MenuBarIconCache.activeIcon(isPaused: clock.isPaused, colorHex: clock.colorHex))
                     .renderingMode(.original)
 
-                Text(vm.activeEntries.count > 1 ? "\(vm.activeEntries.count) · \(hm)" : hm)
+                Text(clock.displayText)
                     .font(.system(size: 12.5, weight: .semibold))
                     .monospacedDigit()
             } else {

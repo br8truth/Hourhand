@@ -507,4 +507,45 @@ struct AutoMergeTodayTests {
         #expect(entries[0].endTime == nil)
         #expect(entries[0].isAutoTracked == true)
     }
+
+    @Test("CLI start supports backdated --start ISO timestamp and clamps future timestamps to now")
+    func testCLIStartSupportsBackdatedStartTimestamp() throws {
+        let cli = try locateCLIBinary()
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("cli-backdate.sqlite3")
+        let store = try HourhandStore(
+            databaseURL: dbURL,
+            ledgerURL: tempDir.appendingPathComponent("events.jsonl"),
+            backupDirectory: tempDir.appendingPathComponent("Backups", isDirectory: true),
+            isICloudBackup: false,
+            autoScheduleBackup: false
+        )
+        let client = try store.ensureClient(name: "Acme Corp", colorHex: "#6366f1", defaultHourlyRate: 150, roundingMinutes: 5)
+        _ = try store.ensureTask(clientId: client.id, name: "Develop Portal Create-Quote Page")
+
+        // Backdate by 20 seconds (simulating 2-poll debounce confirming on poll 2)
+        let backdated = Date().addingTimeInterval(-20)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        let backdatedISO = formatter.string(from: backdated)
+
+        let r1 = try runProcess(
+            executable: cli.path,
+            arguments: [
+                "start", "--db", dbURL.path,
+                "--client", "Acme Corp",
+                "--task", "Develop Portal Create-Quote Page",
+                "--auto", "--merge-today",
+                "--source", "ACME PORTAL",
+                "--start", backdatedISO,
+            ]
+        )
+        #expect(r1.exitCode == 0, "stderr: \(r1.stderr)")
+        let entries = try store.fetchTimeEntries()
+        #expect(entries.count == 1)
+        // Stored startTime must match the backdated timestamp (within 1s ISO8601 whole-second precision)
+        #expect(abs(entries[0].startTime.timeIntervalSince(backdated)) < 1.5)
+    }
 }

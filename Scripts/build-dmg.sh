@@ -2,10 +2,10 @@
 # Build a polished, drag-to-Applications macOS .dmg installer for Hourhand.
 #
 # Usage:
-#   ./Scripts/build-dmg.sh [--version 1.0.0] [--output-dir ./dist]
+#   ./Scripts/build-dmg.sh [--version 1.1.0] [--output-dir ./dist]
 #
 # Environment variables:
-#   HOURHAND_VERSION            Override bundle/DMG version (default: 1.0.0)
+#   HOURHAND_VERSION            Override bundle/DMG version (default: 1.1.0)
 #   HOURHAND_BUILD_NUMBER       Override CFBundleVersion (default: 1)
 #   HOURHAND_CODESIGN_IDENTITY  Signing identity (default: "-" for ad-hoc)
 #   SDKROOT                     Override macOS SDK path
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${HOURHAND_VERSION:-1.0.0}"
+VERSION="${HOURHAND_VERSION:-1.1.0}"
 BUILD_NUMBER="${HOURHAND_BUILD_NUMBER:-1}"
 ARCH="$(uname -m)"
 OUTPUT_DIR="$REPO_ROOT/dist"

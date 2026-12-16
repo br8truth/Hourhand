@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import HourhandCore
 
 struct TimeLogView: View {
@@ -15,6 +16,9 @@ struct TimeLogView: View {
     @State private var lastPopoverDismissAt: Date = .distantPast
     @State private var hoverPlayButton = false
     @State private var hoverStopButton = false
+    @State private var draggedEntryId: String? = nil
+    @State private var dropTargetEntryId: String? = nil
+    @State private var dropTargetFrame: CGRect? = nil
 
     private var activeTheme: AppTheme {
         AppTheme.resolved(from: selectedThemeRaw)
@@ -110,7 +114,9 @@ struct TimeLogView: View {
                                                         entry: entry,
                                                         editingEntryId: $editingEntryId,
                                                         lastPopoverDismissAt: $lastPopoverDismissAt,
-                                                        hasOtherOpenPopover: vm.showAddEntrySheet || showActiveTimersPopover || showFilterPopover
+                                                        hasOtherOpenPopover: vm.showAddEntrySheet || showActiveTimersPopover || showFilterPopover,
+                                                        draggedEntryId: $draggedEntryId,
+                                                        dropTargetEntryId: $dropTargetEntryId
                                                     )
                                                     .transition(entryRowTransition)
                                                 }
@@ -140,6 +146,13 @@ struct TimeLogView: View {
                     }
                     .padding(.top, 4)
                     .clipped()
+                    .coordinateSpace(name: "TimeLogDragSpace")
+                    .onPreferenceChange(DropTargetFramePreferenceKey.self) { frame in
+                        dropTargetFrame = frame
+                    }
+                    .overlay {
+                        dragMergeOverlay
+                    }
                     .onAppear {
                         if let target = vm.scrollToDayTarget {
                             scrollToDay(target, proxy: proxy)
@@ -166,7 +179,43 @@ struct TimeLogView: View {
             }
         }
         .onDisappear {
+            draggedEntryId = nil
+            dropTargetEntryId = nil
+            dropTargetFrame = nil
             vm.timeLogDidDisappear()
+        }
+        .onChange(of: draggedEntryId) { _, newValue in
+            if newValue == nil {
+                dropTargetEntryId = nil
+                dropTargetFrame = nil
+            }
+        }
+        .onChange(of: dropTargetEntryId) { _, newValue in
+            if newValue == nil {
+                dropTargetFrame = nil
+            }
+        }
+        .task(id: draggedEntryId) {
+            guard draggedEntryId != nil else { return }
+            // Grace period for drag session startup before watching for mouse-up / Escape cancellation.
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            var releasedChecks = 0
+            while !Task.isCancelled && draggedEntryId != nil {
+                if (NSEvent.pressedMouseButtons & 1) == 0 {
+                    releasedChecks += 1
+                    if releasedChecks >= 2 {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            dropTargetEntryId = nil
+                            draggedEntryId = nil
+                            dropTargetFrame = nil
+                        }
+                        break
+                    }
+                } else {
+                    releasedChecks = 0
+                }
+                try? await Task.sleep(nanoseconds: 140_000_000)
+            }
         }
         .onChange(of: vm.scrollToDayTarget) { _, target in
             if target != nil, groupedDays.isEmpty, vm.hasActiveTimeLogFilter {
@@ -331,6 +380,32 @@ struct TimeLogView: View {
 
             ToolbarSpacer(.fixed)
         }
+    }
+
+    @ViewBuilder
+    private var dragMergeOverlay: some View {
+        GeometryReader { viewportGeo in
+            ZStack(alignment: .topLeading) {
+                if let sourceId = draggedEntryId,
+                   let targetId = dropTargetEntryId,
+                   sourceId != targetId,
+                   let targetRect = dropTargetFrame,
+                   let sourceEntry = vm.entries.first(where: { $0.id == sourceId }),
+                   let targetEntry = vm.entries.first(where: { $0.id == targetId }),
+                   vm.canMergeEntries(sourceId: sourceId, targetId: targetId) {
+                    DragMergeHoverCalloutOverlay(
+                        sourceEntry: sourceEntry,
+                        targetEntry: targetEntry,
+                        targetRect: targetRect,
+                        viewportSize: viewportGeo.size
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84), value: dropTargetEntryId)
+        }
+        .allowsHitTesting(false)
+        .zIndex(50)
     }
 
     private func scrollToDay(_ target: Date, proxy: ScrollViewProxy) {
@@ -842,8 +917,18 @@ private struct WHTimeEntryRow: View {
     @Binding var editingEntryId: String?
     @Binding var lastPopoverDismissAt: Date
     let hasOtherOpenPopover: Bool
+    @Binding var draggedEntryId: String?
+    @Binding var dropTargetEntryId: String?
 
     @State private var isHovered = false
+
+    private var isBeingDragged: Bool {
+        draggedEntryId == entry.id
+    }
+
+    private var isDropTarget: Bool {
+        dropTargetEntryId == entry.id && draggedEntryId != nil && draggedEntryId != entry.id
+    }
 
     private var isEditorPresented: Binding<Bool> {
         Binding(
@@ -890,6 +975,17 @@ private struct WHTimeEntryRow: View {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let primaryTitle = !noteLine.isEmpty ? noteLine : (client?.name ?? "(No description)")
         let showClientSuffix = !noteLine.isEmpty && client != nil
+        let showHoverActions = isHovered && draggedEntryId == nil
+        let dragPreviewDurationText: String = {
+            if entry.isActive {
+                return HourhandFormatting.formatCompactClock(entry.rawDurationSeconds(at: Date()))
+            } else {
+                let rawSec = entry.rawDurationSeconds(at: entry.endTime ?? Date())
+                let rounding = BillingCalculator.effectiveRoundingMinutes(entry: entry, client: client)
+                let displaySec = BillingCalculator.billableSeconds(rawSeconds: rawSec, roundingMinutes: rounding)
+                return vm.formatWHDuration(displaySec)
+            }
+        }()
 
         VStack(spacing: 0) {
             ZStack(alignment: .leading) {
@@ -897,8 +993,8 @@ private struct WHTimeEntryRow: View {
                 Color.clear
                     .overlay(
                         t.hover
-                            .opacity(!entry.isActive && isHovered ? 1.0 : 0.0)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+                            .opacity(!entry.isActive && showHoverActions && !isDropTarget ? 1.0 : 0.0)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: showHoverActions)
                     )
                     .overlay(
                         Color.activeRowWashGradient(hex: hex, isLight: t.isLight)
@@ -906,6 +1002,22 @@ private struct WHTimeEntryRow: View {
                             .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: entry.isActive)
                             .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: entry.isPaused)
                     )
+
+                // Magnetic client-colored drop target highlight (soft translucent fill + 1.5pt rounded border + glow)
+                if isDropTarget {
+                    let targetShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    targetShape
+                        .fill(Color(hex: hex).opacity(0.14))
+                        .overlay(
+                            targetShape
+                                .strokeBorder(Color(hex: hex).opacity(t.isLight ? 0.80 : 0.90), lineWidth: 1.5)
+                        )
+                        .shadow(color: Color(hex: hex).opacity(t.isLight ? 0.22 : 0.34), radius: 8, y: 1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
 
                 // 4pt rounded vertical client color bar flush on the left edge with luminous gradient
                 UnevenRoundedRectangle(
@@ -999,10 +1111,10 @@ private struct WHTimeEntryRow: View {
                             }
                         }
                         .frame(width: entry.isActive ? 54 : 26, alignment: .trailing)
-                        .opacity(isHovered ? 1.0 : 0.0)
-                        .scaleEffect(isHovered || reduceMotion ? 1.0 : 0.94)
-                        .allowsHitTesting(isHovered)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
+                        .opacity(showHoverActions ? 1.0 : 0.0)
+                        .scaleEffect(showHoverActions || reduceMotion ? 1.0 : 0.94)
+                        .allowsHitTesting(showHoverActions)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: showHoverActions)
                     }
 
                     Button {
@@ -1045,8 +1157,48 @@ private struct WHTimeEntryRow: View {
                 .padding(.leading, 18)
                 .padding(.trailing, 18)
             }
+            .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.82), value: isDropTarget)
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
+            .background(
+                Group {
+                    if isDropTarget {
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: DropTargetFramePreferenceKey.self,
+                                value: geo.frame(in: .named("TimeLogDragSpace"))
+                            )
+                        }
+                    }
+                }
+            )
+            .onDrag {
+                if draggedEntryId != entry.id {
+                    draggedEntryId = entry.id
+                }
+                if dropTargetEntryId != nil {
+                    dropTargetEntryId = nil
+                }
+                return NSItemProvider(object: entry.id as NSString)
+            } preview: {
+                DragEntryPreviewPill(
+                    title: primaryTitle,
+                    clientColorHex: hex,
+                    durationText: dragPreviewDurationText,
+                    isActive: entry.isActive,
+                    isPaused: entry.isPaused
+                )
+            }
+            .onDrop(
+                of: [.utf8PlainText],
+                delegate: TimeEntryMergeDropDelegate(
+                    targetEntry: entry,
+                    vm: vm,
+                    draggedEntryId: $draggedEntryId,
+                    dropTargetEntryId: $dropTargetEntryId,
+                    reduceMotion: reduceMotion
+                )
+            )
             .popover(isPresented: isEditorPresented, arrowEdge: .bottom) {
                 EntryEditorPopover(entry: entry, isPresented: isEditorPresented)
                     .environmentObject(vm)
@@ -1135,6 +1287,355 @@ private struct WHTimeEntryRow: View {
                 .fill(t.hairline)
                 .frame(height: 1 / scale)
                 .padding(.leading, 18)
+        }
+        .opacity(isBeingDragged ? 0.38 : 1.0)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isBeingDragged)
+    }
+}
+
+// MARK: - Drag-to-Merge Support & Hover Explanation Callout
+
+private struct DropTargetFramePreferenceKey: PreferenceKey {
+    static var defaultValue: CGRect? = nil
+
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+        if let next = nextValue() {
+            value = next
+        }
+    }
+}
+
+@MainActor
+private struct TimeEntryMergeDropDelegate: DropDelegate {
+    let targetEntry: TimeEntry
+    let vm: AppViewModel
+    @Binding var draggedEntryId: String?
+    @Binding var dropTargetEntryId: String?
+    let reduceMotion: Bool
+
+    private func isValidTarget() -> Bool {
+        guard let sourceId = draggedEntryId, sourceId != targetEntry.id else {
+            return false
+        }
+        return vm.canMergeEntries(sourceId: sourceId, targetId: targetEntry.id)
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        isValidTarget()
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard isValidTarget() else { return }
+        if dropTargetEntryId != targetEntry.id {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.84)) {
+                dropTargetEntryId = targetEntry.id
+            }
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        if isValidTarget() {
+            if dropTargetEntryId != targetEntry.id {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.84)) {
+                    dropTargetEntryId = targetEntry.id
+                }
+            }
+            return DropProposal(operation: .move)
+        } else {
+            if dropTargetEntryId == targetEntry.id {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                    dropTargetEntryId = nil
+                }
+            }
+            return DropProposal(operation: .forbidden)
+        }
+    }
+
+    func dropExited(info: DropInfo) {
+        if dropTargetEntryId == targetEntry.id {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                dropTargetEntryId = nil
+            }
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard let sourceId = draggedEntryId,
+              sourceId != targetEntry.id,
+              vm.canMergeEntries(sourceId: sourceId, targetId: targetEntry.id) else {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                dropTargetEntryId = nil
+                draggedEntryId = nil
+            }
+            return false
+        }
+
+        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+            dropTargetEntryId = nil
+            draggedEntryId = nil
+            vm.mergeEntries(sourceId: sourceId, targetId: targetEntry.id)
+        }
+        return true
+    }
+}
+
+private struct DragEntryPreviewPill: View {
+    @Environment(\.colorScheme) private var scheme
+
+    let title: String
+    let clientColorHex: String
+    let durationText: String
+    let isActive: Bool
+    let isPaused: Bool
+
+    var body: some View {
+        let isLight = scheme == .light
+        let clientColor = Color(hex: clientColorHex)
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+
+        HStack(spacing: 10) {
+            Capsule(style: .continuous)
+                .fill(Color.clientAccentBarGradient(hex: clientColorHex))
+                .frame(width: 4, height: 22)
+
+            Text(title)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 210, alignment: .leading)
+
+            HStack(spacing: 6) {
+                Text(durationText)
+                    .font(.system(size: 13, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isPaused ? .secondary : .primary)
+
+                if isActive {
+                    LiveStatusDot(color: clientColor, isPaused: isPaused, size: 6.5)
+                        .frame(width: 10, height: 10)
+                }
+            }
+            .fixedSize()
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
+        .padding(.vertical, 7)
+        .background {
+            ZStack {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(clientColor.opacity(isLight ? 0.08 : 0.14))
+            }
+        }
+        .overlay(
+            shape.strokeBorder(
+                Color.white.opacity(isLight ? 0.65 : 0.20),
+                lineWidth: 0.5
+            )
+        )
+        .shadow(color: Color.black.opacity(isLight ? 0.14 : 0.35), radius: 10, y: 4)
+    }
+}
+
+private struct DragMergeHoverCalloutOverlay: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let sourceEntry: TimeEntry
+    let targetEntry: TimeEntry
+    let targetRect: CGRect
+    let viewportSize: CGSize
+
+    var body: some View {
+        let showBelow = targetRect.minY < 108
+        let horizontalMargin: CGFloat = 16
+        let maxCalloutWidth = min(440, max(260, viewportSize.width - horizontalMargin * 2))
+
+        let callout = DragMergeHoverCallout(
+            sourceEntry: sourceEntry,
+            targetEntry: targetEntry
+        )
+        .frame(maxWidth: maxCalloutWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, horizontalMargin)
+        .transition(
+            reduceMotion
+                ? .opacity
+                : .opacity.combined(with: .scale(scale: 0.94, anchor: showBelow ? .top : .bottom))
+        )
+
+        if showBelow {
+            VStack(spacing: 0) {
+                callout
+                Spacer(minLength: 0)
+            }
+            .padding(.top, targetRect.maxY + 8)
+            .frame(width: viewportSize.width, alignment: .top)
+        } else {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                callout
+            }
+            .frame(width: viewportSize.width, height: max(0, targetRect.minY - 8), alignment: .bottom)
+        }
+    }
+}
+
+private struct DragMergeHoverCallout: View {
+    @EnvironmentObject var vm: AppViewModel
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage(ThemeStorageKeys.selectedTheme) private var selectedThemeRaw: String = AppTheme.aurora.rawValue
+
+    let sourceEntry: TimeEntry
+    let targetEntry: TimeEntry
+
+    private var activeTheme: AppTheme {
+        AppTheme.resolved(from: selectedThemeRaw)
+    }
+
+    private func displayTitle(for entry: TimeEntry, client: Client?) -> String {
+        let noteLine = entry.notes
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = !noteLine.isEmpty ? noteLine : (client?.name ?? "(No description)")
+        if raw.count > 26 {
+            return String(raw.prefix(25)) + "…"
+        }
+        return raw
+    }
+
+    var body: some View {
+        if sourceEntry.isRunning || targetEntry.isRunning {
+            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                calloutBody(at: context.date)
+            }
+        } else {
+            calloutBody(at: Date())
+        }
+    }
+
+    @ViewBuilder
+    private func calloutBody(at referenceDate: Date) -> some View {
+        if let preview = vm.mergedDurationPreview(sourceId: sourceEntry.id, targetId: targetEntry.id, at: referenceDate) {
+            let isLight = scheme == .light
+            let client = vm.client(for: targetEntry.clientId)
+            let hex = client?.colorHex ?? "#00B4D8"
+            let clientColor = Color(hex: hex)
+            let targetTitle = displayTitle(for: targetEntry, client: client)
+            let draggedTitle = displayTitle(for: sourceEntry, client: client)
+            let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+            let themeMesh = activeTheme.meshColors(for: scheme)
+            let themeTintStart = themeMesh.indices.contains(1) ? themeMesh[1] : activeTheme.accentColor(for: scheme)
+            let themeTintEnd = themeMesh.indices.contains(4) ? themeMesh[4] : activeTheme.bloomColor(for: scheme)
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(clientColor.opacity(isLight ? 0.16 : 0.24))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(clientColor.opacity(isLight ? 0.30 : 0.42), lineWidth: 0.5)
+                            )
+                            .frame(width: 22, height: 22)
+
+                        PhosphorIcon(.plus, size: 13, strokeWidth: 2.1)
+                            .foregroundStyle(clientColor)
+                    }
+
+                    Text("Release to merge")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 5) {
+                        Text("+ \(vm.formatWHDuration(preview.addedSeconds))")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(clientColor)
+                        Text("→")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("\(vm.formatWHDuration(preview.combinedSeconds)) total")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.primary.opacity(isLight ? 0.045 : 0.08))
+                    )
+                    .fixedSize()
+                }
+
+                HStack(spacing: 5) {
+                    Text("Adds time to \"\(targetTitle)\" and removes \"\(draggedTitle)\"")
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if preview.keepsRunning {
+                        HStack(spacing: 4) {
+                            Text("·")
+                                .foregroundStyle(Color.secondary.opacity(0.65))
+                            Circle()
+                                .fill(clientColor)
+                                .frame(width: 5, height: 5)
+                                .shadow(color: clientColor.opacity(0.6), radius: 2)
+                            Text("Keeps timer running")
+                                .foregroundStyle(clientColor)
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .fixedSize()
+                    }
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    if activeTheme.isGradient {
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    themeTintStart.opacity(isLight ? 0.18 : 0.28),
+                                    themeTintEnd.opacity(isLight ? 0.14 : 0.22)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    }
+                    shape.fill(
+                        LinearGradient(
+                            colors: isLight
+                                ? [Color.white.opacity(0.45), clientColor.opacity(0.06)]
+                                : [Color.white.opacity(0.07), clientColor.opacity(0.09)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: isLight
+                            ? [Color.white.opacity(0.85), Color.black.opacity(0.08)]
+                            : [Color.white.opacity(0.26), Color.white.opacity(0.07)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.5
+                )
+            )
+            .shadow(color: Color.black.opacity(isLight ? 0.14 : 0.42), radius: 18, y: 8)
+            .shadow(color: clientColor.opacity(isLight ? 0.12 : 0.20), radius: 8, y: 2)
         }
     }
 }
@@ -1592,9 +2093,16 @@ private struct EntryEditorPopover: View {
     @State private var isDescriptionHovered: Bool = false
     @State private var isDurationHovered: Bool = false
     @State private var isAnyDatePickerFocused: Bool = false
-    @State private var confirmDeleteActive: Bool = false
-    @State private var didSave: Bool = false
+    @State private var isInitializing: Bool = true
+    @State private var hasUserEdited: Bool = false
+    @State private var hasUnsavedChanges: Bool = false
+    @State private var didDelete: Bool = false
+    @State private var didCancelNewEntry: Bool = false
+    @State private var didCommitNewEntry: Bool = false
     @State private var clearRateOverrideOnSave: Bool = false
+    @State private var initialDayStart: Date = Calendar.current.startOfDay(for: Date())
+    @State private var durationSecondsAtFocus: Double = 0
+    @State private var autoSaveTask: Task<Void, Never>? = nil
     @FocusState private var isDescriptionFocused: Bool
     @FocusState private var isDurationFieldFocused: Bool
 
@@ -1698,6 +2206,7 @@ private struct EntryEditorPopover: View {
                     if !isRunningEntry {
                         endTime = updatedStart.addingTimeInterval(max(60, span))
                     }
+                    markEditedAndSaveImmediately()
                 }
             }
         )
@@ -1709,6 +2218,7 @@ private struct EntryEditorPopover: View {
             set: { newStart in
                 didEditTimeRange = true
                 startTime = newStart
+                markEditedAndSaveImmediately()
             }
         )
     }
@@ -1752,6 +2262,7 @@ private struct EntryEditorPopover: View {
                 if rawSpan < preservedPausedSeconds {
                     preservedPausedSeconds = rawSpan
                 }
+                markEditedAndSaveImmediately()
             }
         )
     }
@@ -1852,7 +2363,13 @@ private struct EntryEditorPopover: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .focused($isDescriptionFocused)
                     .onSubmit {
-                        saveIfValid()
+                        commitAndClose()
+                    }
+                    .onChange(of: notes) { _, _ in
+                        guard !isInitializing else { return }
+                        hasUserEdited = true
+                        hasUnsavedChanges = true
+                        scheduleDebouncedAutoSave(applyDurationIfValid: false)
                     }
 
                 SavedEntryQuickSelectMenu(
@@ -1864,6 +2381,7 @@ private struct EntryEditorPopover: View {
                         clientId = savedEntry.clientId
                         taskId = savedEntry.id
                         clearRateOverrideOnSave = true
+                        markEditedAndSaveImmediately()
                     },
                     onSaveCurrent: { title in
                         let targetClientId = !clientId.isEmpty ? clientId : (vm.activeClients.first?.id ?? "")
@@ -1873,6 +2391,7 @@ private struct EntryEditorPopover: View {
                         clientId = targetClientId
                         taskId = newSavedEntry.id
                         notes = title
+                        markEditedAndSaveImmediately()
                     },
                     onManage: {
                         isPresented = false
@@ -1914,11 +2433,13 @@ private struct EntryEditorPopover: View {
                         currencyCode: vm.currencyCode,
                         placeholder: "Client"
                     ) { selected in
+                        clientId = selected.id
                         if let entry, selected.id == entry.clientId, !entry.taskId.isEmpty {
                             taskId = entry.taskId
                         } else {
                             taskId = vm.ensureDefaultTaskId(for: selected.id)
                         }
+                        markEditedAndSaveImmediately()
                     }
                     .padding(.leading, -9)
                     .gridColumnAlignment(.leading)
@@ -1998,6 +2519,7 @@ private struct EntryEditorPopover: View {
                                     .onSubmit {
                                         if commitDurationText(revertOnInvalid: false) {
                                             isDurationFieldFocused = false
+                                            commitAndClose()
                                         }
                                     }
                                     .onKeyPress(.upArrow) {
@@ -2008,9 +2530,16 @@ private struct EntryEditorPopover: View {
                                         stepDuration(by: -1)
                                         return .handled
                                     }
-                                    .onChange(of: durationText) { _, _ in
+                                    .onChange(of: durationText) { _, newValue in
                                         if durationError != nil {
                                             durationError = nil
+                                        }
+                                        guard !isInitializing, isDurationFieldFocused else { return }
+                                        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if trimmed != durationTextAtFocus {
+                                            hasUserEdited = true
+                                            hasUnsavedChanges = true
+                                            scheduleDebouncedAutoSave(applyDurationIfValid: true)
                                         }
                                     }
 
@@ -2089,107 +2618,85 @@ private struct EntryEditorPopover: View {
                     .padding(.leading, -6)
                 }
 
-                GridRow {
+                GridRow(alignment: .center) {
                     Text("Earnings:")
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
 
-                    let formattedEarnings = vm.formatCurrency(liveEarnings)
-                    Text(formattedEarnings)
-                        .font(.system(size: 14.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .contentTransition(reduceMotion ? .identity : .numericText())
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: formattedEarnings)
-                }
-            }
+                    HStack(spacing: 8) {
+                        let formattedEarnings = vm.formatCurrency(liveEarnings)
+                        Text(formattedEarnings)
+                            .font(.system(size: 14.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .contentTransition(reduceMotion ? .identity : .numericText())
+                            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: formattedEarnings)
 
-            Group {
-                if durationError == .tooShort {
-                    Text("Minimum duration is 1 minute.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.red)
-                        .transition(.opacity)
-                } else if durationError == .syntax {
-                    Text("Enter a valid duration (e.g. 1:30, 1.5, 45m, 1h 30m).")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.red)
-                        .transition(.opacity)
-                } else if isStartTimeInFuture {
-                    Text(isEntryPaused ? "Start of work must be before pause time." : "Start of work cannot be in the future.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.red)
-                        .transition(.opacity)
-                } else if isTimeRangeInvalid {
-                    Text("End of work must be after start of work.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.red)
-                        .transition(.opacity)
-                }
-            }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: durationError != nil || isTimeRangeInvalid)
-
-            Rectangle()
-                .fill(t.hairline)
-                .frame(height: 1 / scale)
-
-            // Footer: Destructive Delete on far left (with confirmation for active timers) + prominent Save on right
-            HStack(spacing: 8) {
-                if let entry {
-                    if entry.isActive && confirmDeleteActive {
-                        HVButton(title: "Confirm Delete", icon: .trash, style: .danger) {
-                            vm.softDeleteEntry(entry)
-                            isPresented = false
+                        if let entry, entry.isAutoTracked {
+                            HVAutoTag(text: entry.source ?? "Auto")
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                    } else {
-                        HVButton(title: "Delete", icon: .trash, style: .danger) {
-                            if entry.isActive {
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                                    confirmDeleteActive = true
-                                }
-                            } else {
-                                vm.softDeleteEntry(entry)
-                                isPresented = false
+
+                        Spacer(minLength: 4)
+
+                        if let entry {
+                            PopoverDeleteIconButton(helpText: "Delete Entry") {
+                                deleteEntryAndClose(entry)
                             }
                         }
                     }
-                }
-                if let entry, entry.isAutoTracked, !confirmDeleteActive {
-                    HVAutoTag(text: entry.source ?? "Auto")
-                        .fixedSize()
-                }
-                Spacer()
-                let saveDisabled = clientId.isEmpty || isTimeRangeInvalid || durationError != nil
-                HVButton(
-                    title: "Save",
-                    style: .accent,
-                    isDisabled: saveDisabled,
-                    shortcut: (isDurationFieldFocused || isAnyDatePickerFocused) ? nil : .defaultAction
-                ) {
-                    saveIfValid()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(.top, 2)
+
+            if durationError != nil || isTimeRangeInvalid {
+                Group {
+                    if durationError == .tooShort {
+                        Text("Minimum duration is 1 minute.")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.red)
+                    } else if durationError == .syntax {
+                        Text("Enter a valid duration (e.g. 1:30, 1.5, 45m, 1h 30m).")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.red)
+                    } else if isStartTimeInFuture {
+                        Text(isEntryPaused ? "Start of work must be before pause time." : "Start of work cannot be in the future.")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.red)
+                    } else if isTimeRangeInvalid {
+                        Text("End of work must be after start of work.")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.red)
+                    }
+                }
+                .transition(.opacity)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: durationError != nil || isTimeRangeInvalid)
+            }
         }
         .padding(16)
         .frame(width: 344)
-        .onExitCommand {
-            if isDurationFieldFocused {
-                durationText = durationTextAtFocus
-                durationError = nil
-                isDurationFieldFocused = false
-            } else {
-                isPresented = false
+        .background {
+            if !isDurationFieldFocused && !isAnyDatePickerFocused {
+                Button("") {
+                    commitAndClose()
+                }
+                .keyboardShortcut(.defaultAction)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
+        .onKeyPress(.return) {
+            commitAndClose()
+            return .handled
+        }
+        .onExitCommand {
+            handleEscape()
+        }
         .onKeyPress(.escape) {
-            if isDurationFieldFocused {
-                durationText = durationTextAtFocus
-                durationError = nil
-                isDurationFieldFocused = false
-                return .handled
-            }
-            isPresented = false
+            handleEscape()
             return .handled
         }
         .background {
@@ -2206,8 +2713,14 @@ private struct EntryEditorPopover: View {
             }
         }
         .onAppear {
-            didSave = false
-            confirmDeleteActive = false
+            isInitializing = true
+            autoSaveTask?.cancel()
+            autoSaveTask = nil
+            didDelete = false
+            didCancelNewEntry = false
+            didCommitNewEntry = false
+            hasUserEdited = false
+            hasUnsavedChanges = false
             didEditTimeRange = false
             clearRateOverrideOnSave = false
             let freshNow = Date()
@@ -2221,6 +2734,7 @@ private struct EntryEditorPopover: View {
                 isRunningEntry = current.endTime == nil
                 preservedPausedSeconds = current.pausedSeconds
                 notes = current.notes
+                initialDayStart = Calendar.current.startOfDay(for: current.startTime)
             } else {
                 let validFilter = vm.selectedClientFilterId.flatMap { fid in
                     vm.activeClients.contains(where: { $0.id == fid }) ? fid : nil
@@ -2232,14 +2746,22 @@ private struct EntryEditorPopover: View {
                 isRunningEntry = false
                 preservedPausedSeconds = 0
                 notes = ""
-                DispatchQueue.main.async {
-                    isDescriptionFocused = true
-                }
+                initialDayStart = Calendar.current.startOfDay(for: startTime)
             }
             let initialFormatted = workingTimeFormatted
             durationText = initialFormatted
             durationTextAtFocus = initialFormatted
+            durationSecondsAtFocus = liveWorkingSeconds
             durationError = nil
+            DispatchQueue.main.async {
+                if entry == nil {
+                    isDescriptionFocused = true
+                }
+                isInitializing = false
+            }
+        }
+        .onDisappear {
+            flushOnDismiss()
         }
         .onChange(of: startTime) { _, _ in
             if !isDurationFieldFocused {
@@ -2256,9 +2778,161 @@ private struct EntryEditorPopover: View {
         .onChange(of: isDurationFieldFocused) { _, focused in
             if focused {
                 durationTextAtFocus = durationText.trimmingCharacters(in: .whitespacesAndNewlines)
+                durationSecondsAtFocus = liveWorkingSeconds
                 durationError = nil
             } else {
-                _ = commitDurationText(revertOnInvalid: false)
+                if commitDurationText(revertOnInvalid: false) {
+                    if hasUnsavedChanges {
+                        autoSaveImmediately()
+                    }
+                }
+            }
+        }
+    }
+
+    private var wouldDetachPopover: Bool {
+        guard entry != nil else { return false }
+        if !Calendar.current.isDate(startTime, inSameDayAs: initialDayStart) {
+            return true
+        }
+        if let filterClientId = vm.selectedClientFilterId, clientId != filterClientId {
+            return true
+        }
+        return false
+    }
+
+    private func markEditedAndSaveImmediately() {
+        guard !isInitializing, !didDelete else { return }
+        hasUserEdited = true
+        hasUnsavedChanges = true
+        autoSaveImmediately()
+    }
+
+    private func autoSaveImmediately() {
+        guard entry != nil, !didDelete else { return }
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        persistEntry(allowDetach: false)
+    }
+
+    private func scheduleDebouncedAutoSave(applyDurationIfValid: Bool) {
+        guard entry != nil, !didDelete else { return }
+        autoSaveTask?.cancel()
+        autoSaveTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, !didDelete else { return }
+            if applyDurationIfValid, isDurationFieldFocused {
+                applyTypedDurationSilentlyIfValid()
+            }
+            persistEntry(allowDetach: false)
+        }
+    }
+
+    private func applyTypedDurationSilentlyIfValid() {
+        let trimmed = durationText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = DurationParser.parseSeconds(trimmed) else { return }
+        guard isRunningEntry || parsed >= minDurationSeconds else { return }
+        let clamped = max(minDurationSeconds, min(DurationParser.maxDurationSeconds, parsed))
+        let freshNow = Date()
+        editorNow = freshNow
+        didEditTimeRange = true
+        if isRunningEntry {
+            let paused = latestEntry?.pausedSeconds ?? preservedPausedSeconds
+            let referenceEnd = latestEntry?.pausedAt ?? freshNow
+            startTime = referenceEnd.addingTimeInterval(-(clamped + paused))
+        } else {
+            endTime = startTime.addingTimeInterval(clamped + preservedPausedSeconds)
+        }
+        hasUserEdited = true
+        hasUnsavedChanges = true
+    }
+
+    private func handleEscape() {
+        if isDurationFieldFocused {
+            autoSaveTask?.cancel()
+            autoSaveTask = nil
+            durationText = durationTextAtFocus
+            durationError = nil
+            isDurationFieldFocused = false
+            if abs(liveWorkingSeconds - durationSecondsAtFocus) > 1 {
+                applyDuration(durationSecondsAtFocus, autoSave: true)
+            }
+            return
+        }
+
+        if entry == nil {
+            didCancelNewEntry = true
+            autoSaveTask?.cancel()
+            autoSaveTask = nil
+            isPresented = false
+        } else {
+            flushOnDismiss()
+            isPresented = false
+        }
+    }
+
+    private func deleteEntryAndClose(_ target: TimeEntry) {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        didDelete = true
+        hasUnsavedChanges = false
+        vm.softDeleteEntry(target)
+        isPresented = false
+    }
+
+    private func commitAndClose() {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        guard !didDelete else { return }
+
+        // Flush any uncommitted NSDatePicker segment edit before reading startTime/endTime.
+        if isAnyDatePickerFocused {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+
+        if isDurationFieldFocused || durationText.trimmingCharacters(in: .whitespacesAndNewlines) != workingTimeFormatted || durationError != nil {
+            guard commitDurationText(revertOnInvalid: false) else { return }
+        }
+        guard !clientId.isEmpty, !isTimeRangeInvalid else { return }
+
+        if entry == nil {
+            if !didCommitNewEntry {
+                if persistEntry(allowDetach: true) {
+                    didCommitNewEntry = true
+                } else {
+                    return
+                }
+            }
+        } else if hasUnsavedChanges {
+            guard persistEntry(allowDetach: true) else { return }
+        }
+
+        isPresented = false
+    }
+
+    private func flushOnDismiss() {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        guard !didDelete else { return }
+
+        if isAnyDatePickerFocused {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+
+        if let _ = entry {
+            if isDurationFieldFocused || durationText.trimmingCharacters(in: .whitespacesAndNewlines) != workingTimeFormatted {
+                _ = commitDurationText(revertOnInvalid: true)
+            }
+            if hasUnsavedChanges {
+                _ = persistEntry(allowDetach: true)
+            }
+        } else {
+            guard !didCancelNewEntry, !didCommitNewEntry, hasUserEdited else { return }
+            if isDurationFieldFocused || durationText.trimmingCharacters(in: .whitespacesAndNewlines) != workingTimeFormatted {
+                _ = commitDurationText(revertOnInvalid: true)
+            }
+            if persistEntry(allowDetach: true) {
+                didCommitNewEntry = true
             }
         }
     }
@@ -2288,11 +2962,11 @@ private struct EntryEditorPopover: View {
             }
             return false
         }
-        applyDuration(parsedSeconds)
+        applyDuration(parsedSeconds, autoSave: false)
         return true
     }
 
-    private func applyDuration(_ newSeconds: Double) {
+    private func applyDuration(_ newSeconds: Double, autoSave: Bool = true) {
         let clamped = max(minDurationSeconds, min(DurationParser.maxDurationSeconds, newSeconds))
         let freshNow = Date()
         editorNow = freshNow
@@ -2310,6 +2984,12 @@ private struct EntryEditorPopover: View {
         durationText = formatted
         durationTextAtFocus = formatted
         durationError = nil
+        hasUserEdited = true
+        hasUnsavedChanges = true
+
+        if autoSave {
+            autoSaveImmediately()
+        }
     }
 
     private func stepDuration(by direction: Int) {
@@ -2326,21 +3006,16 @@ private struct EntryEditorPopover: View {
             stepMinutes: 15,
             minSeconds: minDurationSeconds
         )
-        applyDuration(nextSeconds)
+        applyDuration(nextSeconds, autoSave: true)
     }
 
-    private func saveIfValid() {
-        guard !didSave else { return }
-
-        // Flush any uncommitted NSDatePicker segment edit before reading startTime/endTime.
-        if isAnyDatePickerFocused {
-            NSApp.keyWindow?.makeFirstResponder(nil)
+    @discardableResult
+    private func persistEntry(allowDetach: Bool) -> Bool {
+        guard !didDelete else { return false }
+        guard !clientId.isEmpty, !isTimeRangeInvalid else { return false }
+        if !allowDetach && wouldDetachPopover {
+            return false
         }
-
-        if isDurationFieldFocused || durationText.trimmingCharacters(in: .whitespacesAndNewlines) != workingTimeFormatted || durationError != nil {
-            guard commitDurationText(revertOnInvalid: false) else { return }
-        }
-        guard !clientId.isEmpty, !isTimeRangeInvalid else { return }
 
         // Re-fetch latest entry from store state so we never clobber concurrent external pause/resume/stop.
         let latest = entry.flatMap { e in vm.entries.first(where: { $0.id == e.id }) } ?? entry
@@ -2355,9 +3030,7 @@ private struct EntryEditorPopover: View {
         } else {
             resolvedTaskId = vm.ensureDefaultTaskId(for: clientId)
         }
-        guard !resolvedTaskId.isEmpty else { return }
-
-        didSave = true
+        guard !resolvedTaskId.isEmpty else { return false }
 
         var updated = latest ?? TimeEntry(
             clientId: clientId,
@@ -2374,8 +3047,9 @@ private struct EntryEditorPopover: View {
             updated.hourlyRateOverride = nil
         }
 
+        let timeRangeEdited = didEditTimeRange
         if isRunningEntry {
-            if let latest, latest.endTime != nil, !didEditTimeRange {
+            if let latest, latest.endTime != nil, !timeRangeEdited {
                 // Timer was stopped externally while popover was open and user only edited metadata.
                 updated.startTime = latest.startTime
                 updated.endTime = latest.endTime
@@ -2395,8 +3069,11 @@ private struct EntryEditorPopover: View {
             updated.pausedAt = nil
         }
 
-        vm.saveEntry(updated, didEditTimeRange: didEditTimeRange, wasRunningAtOpen: isRunningEntry)
-        isPresented = false
+        vm.saveEntry(updated, didEditTimeRange: timeRangeEdited, wasRunningAtOpen: isRunningEntry)
+        hasUnsavedChanges = false
+        didEditTimeRange = false
+        clearRateOverrideOnSave = false
+        return true
     }
 }
 

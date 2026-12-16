@@ -11,13 +11,13 @@ Inspired by native macOS time trackers and designed from the ground up for macOS
 ## Download for macOS
 
 <p align="center">
-  <a href="https://github.com/br8truth/Hourhand/releases/latest/download/Hourhand-1.0.0-arm64.dmg">
-    <img src="https://img.shields.io/badge/Download_for_macOS-Hourhand_v1.0.0_(.dmg)-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Hourhand v1.0.0 for macOS (.dmg)" />
+  <a href="https://github.com/br8truth/Hourhand/releases/latest/download/Hourhand-1.1.0-arm64.dmg">
+    <img src="https://img.shields.io/badge/Download_for_macOS-Hourhand_v1.1.0_(.dmg)-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Hourhand v1.1.0 for macOS (.dmg)" />
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/br8truth/Hourhand/releases/latest/download/Hourhand-1.0.0-arm64.dmg"><strong>Direct Download: Hourhand-1.0.0-arm64.dmg</strong></a>
+  <a href="https://github.com/br8truth/Hourhand/releases/latest/download/Hourhand-1.1.0-arm64.dmg"><strong>Direct Download: Hourhand-1.1.0-arm64.dmg</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/br8truth/Hourhand/releases/latest">All Releases &amp; SHA-256 Checksum</a>
   <br />
@@ -26,7 +26,7 @@ Inspired by native macOS time trackers and designed from the ground up for macOS
 
 ### Install in 3 Steps
 
-1. **Download** [`Hourhand-1.0.0-arm64.dmg`](https://github.com/br8truth/Hourhand/releases/latest/download/Hourhand-1.0.0-arm64.dmg).
+1. **Download** [`Hourhand-1.1.0-arm64.dmg`](https://github.com/br8truth/Hourhand/releases/latest/download/Hourhand-1.1.0-arm64.dmg).
 2. **Open the `.dmg`** and drag **Hourhand** into your **Applications** folder.
 3. **First launch:** Because the prebuilt `.dmg` is ad-hoc signed (not notarized with a paid Apple Developer ID), macOS Gatekeeper may warn on first open. Either **Right-click → Open** on `/Applications/Hourhand.app`, or clear the quarantine attribute in Terminal:
    ```bash
@@ -68,7 +68,7 @@ cd Hourhand
 To package a standalone drag-to-Applications `.dmg` installer yourself:
 
 ```bash
-./Scripts/build-dmg.sh --version 1.0.0
+./Scripts/build-dmg.sh --version 1.1.0
 ```
 
 > **Note:** On macOS setups with Command Line Tools only (without full Xcode), `bundle-app.sh` and `build-dmg.sh` automatically select `/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` if present. To sign with a custom Developer ID certificate instead of ad-hoc signing, set `HOURHAND_CODESIGN_IDENTITY="Developer ID Application: ..."`.
@@ -83,7 +83,9 @@ To package a standalone drag-to-Applications `.dmg` installer yourself:
 
 ## Features
 
-- **macOS 26+ Liquid Glass UI** — Native SwiftUI interface with unified Liquid Glass toolbars, menu bar timer extra, quick switcher (`⌘K`), inline time-entry editor popovers, and undo/redo support (`⌘Z` / `⇧⌘Z`).
+- **macOS 26+ Liquid Glass UI & Live 1-Second Menu Bar Clock** — Native SwiftUI interface with unified Liquid Glass toolbars, an isolated 1-second live ticking menu bar timer (`MenuBarClockModel`), quick switcher (`⌘K`), and undo/redo support (`⌘Z` / `⇧⌘Z`).
+- **Drag-and-Drop Timer Merge** — Drag any time entry onto another same-client, same-day entry to combine them atomically with a live Liquid Glass hover preview and 1-click Undo.
+- **Auto-Save Popovers** — Zero Save buttons: inline editor popovers across Time Log, Clients, Log Templates, and Automation Rules save live and on click-away, paired with a compact hover-red Delete icon.
 - **6 Animated Perceptual `MeshGradient` Themes & Matching Dock Icons** — *Aurora*, *Ocean*, *Dusk*, *Forest*, *Warm Sand*, and *System* themes with procedurally generated, macOS HIG-aligned Concept B Dock icons (`Scripts/generate-icon.swift`) that update dynamically with your active theme.
 - **49 Custom Phosphor Duotone Icons** — Hand-crafted SwiftUI `Shape` vector icons (`Sources/HourhandApp/PhosphorIcons.swift`) rendered with duotone depth and crisp Retina fidelity.
 - **Simultaneous Multi-Timer Support & Resume Today** — Run manual and automated timers concurrently without overwriting each other, pause/resume individually, or click **Resume Today** on any completed entry to continue tracking seamlessly.

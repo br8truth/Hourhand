@@ -38,8 +38,9 @@ enum SidebarTab: String, CaseIterable, Identifiable {
 struct UndoBannerItem: Identifiable, Equatable {
     let id = UUID()
     let message: String
-    let entityType: String // "entry", "client", "task", "rule"
+    let entityType: String // "entry", "client", "task", "rule", "merge"
     let entityId: String
+    var previousTarget: TimeEntry? = nil
 }
 
 @MainActor
@@ -758,6 +759,92 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Drag-Merge Time Entries
+
+    func canMergeEntries(sourceId: String, targetId: String) -> Bool {
+        guard sourceId != targetId else { return false }
+        guard let source = entries.first(where: { $0.id == sourceId && $0.deletedAt == nil }),
+              let target = entries.first(where: { $0.id == targetId && $0.deletedAt == nil }) else {
+            return false
+        }
+        return source.clientId == target.clientId &&
+            Calendar.current.isDate(source.startTime, inSameDayAs: target.startTime)
+    }
+
+    func canMergeEntries(sourceId: UUID, targetId: UUID) -> Bool {
+        canMergeEntries(sourceId: sourceId.uuidString, targetId: targetId.uuidString)
+    }
+
+    func mergedDurationPreview(
+        sourceId: String,
+        targetId: String,
+        at now: Date = Date()
+    ) -> (addedSeconds: TimeInterval, combinedSeconds: TimeInterval, keepsRunning: Bool)? {
+        guard sourceId != targetId,
+              let source = entries.first(where: { $0.id == sourceId && $0.deletedAt == nil }),
+              let target = entries.first(where: { $0.id == targetId && $0.deletedAt == nil }),
+              source.clientId == target.clientId,
+              Calendar.current.isDate(source.startTime, inSameDayAs: target.startTime) else {
+            return nil
+        }
+        let added = source.rawDurationSeconds(at: now)
+        let combined = target.rawDurationSeconds(at: now) + added
+        let keepsRunning = target.isRunning || (target.endTime != nil && source.isRunning)
+        return (addedSeconds: added, combinedSeconds: combined, keepsRunning: keepsRunning)
+    }
+
+    func mergedDurationPreview(
+        sourceId: UUID,
+        targetId: UUID,
+        at now: Date = Date()
+    ) -> (addedSeconds: TimeInterval, combinedSeconds: TimeInterval, keepsRunning: Bool)? {
+        mergedDurationPreview(sourceId: sourceId.uuidString, targetId: targetId.uuidString, at: now)
+    }
+
+    func mergeEntries(sourceId: String, targetId: String) {
+        guard let store else { return }
+        guard canMergeEntries(sourceId: sourceId, targetId: targetId) else { return }
+        let mergeNow = Date()
+        do {
+            let result = try store.mergeTimeEntries(sourceId: sourceId, targetId: targetId, now: mergeNow)
+            let addedSeconds = result.deletedSource.rawDurationSeconds(at: mergeNow)
+            let formattedAdded = formatWHDuration(addedSeconds)
+            let targetTitle = mergeDisplayTitle(for: result.mergedTarget)
+            reloadAll()
+            showUndoBanner(UndoBannerItem(
+                message: "Merged +\(formattedAdded) into \(targetTitle)",
+                entityType: "merge",
+                entityId: result.deletedSource.id,
+                previousTarget: result.previousTarget
+            ))
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func mergeEntries(sourceId: UUID, targetId: UUID) {
+        mergeEntries(sourceId: sourceId.uuidString, targetId: targetId.uuidString)
+    }
+
+    private func mergeDisplayTitle(for entry: TimeEntry) -> String {
+        let trimmedNotes = entry.notes
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedNotes.isEmpty {
+            return trimmedNotes
+        }
+        let trimmedTask = task(for: entry.taskId)?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedTask.isEmpty {
+            return trimmedTask
+        }
+        let trimmedClient = client(for: entry.clientId)?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedClient.isEmpty {
+            return trimmedClient
+        }
+        return "entry"
+    }
+
     func duplicateEntry(_ entry: TimeEntry) {
         guard let store, let end = entry.endTime else { return }
         let copy = TimeEntry(
@@ -887,11 +974,16 @@ final class AppViewModel: ObservableObject {
             case "client": _ = try store.restoreClient(id: item.entityId)
             case "task": _ = try store.restoreTask(id: item.entityId)
             case "rule": _ = try store.restoreAutomationRule(id: item.entityId)
+            case "merge":
+                if let previousTarget = item.previousTarget {
+                    try store.undoMergeTimeEntries(previousTarget: previousTarget, deletedSourceId: item.entityId)
+                }
             default: break
             }
+            let wasMerge = item.entityType == "merge"
             undoBanner = nil
             reloadAll()
-            showToast("Restored")
+            showToast(wasMerge ? "Merge undone" : "Restored")
         } catch {
             errorMessage = error.localizedDescription
         }

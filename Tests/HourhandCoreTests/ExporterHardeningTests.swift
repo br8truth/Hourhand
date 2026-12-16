@@ -224,4 +224,102 @@ struct ExporterHardeningTests {
         #expect(pdfText.contains("Total"))
         #expect(pdfText.contains("…"))
     }
+
+    @Test("Single-client filtered export produces valid CSV, PDF, JSON, and suggestedFilename")
+    func testSingleClientFilteredExportsAndSuggestedFilename() throws {
+        let clientA = Client(name: "Acme Corp.", defaultHourlyRate: 150, roundingMinutes: 15)
+        let clientB = Client(name: "Beta Studio", defaultHourlyRate: 100, roundingMinutes: 0)
+        let taskA1 = TaskItem(clientId: clientA.id, name: "Backend API")
+        let taskA2 = TaskItem(clientId: clientA.id, name: "Code Review")
+        let taskB1 = TaskItem(clientId: clientB.id, name: "Design")
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let allEntries = [
+            TimeEntry(clientId: clientA.id, taskId: taskA1.id, startTime: t0, endTime: t0.addingTimeInterval(2700), notes: "Built export endpoint"),
+            TimeEntry(clientId: clientA.id, taskId: taskA2.id, startTime: t0.addingTimeInterval(3600), endTime: t0.addingTimeInterval(5400), notes: "Reviewed PR #42"),
+            TimeEntry(clientId: clientB.id, taskId: taskB1.id, startTime: t0.addingTimeInterval(7200), endTime: t0.addingTimeInterval(10800), notes: "Other client work")
+        ]
+        let filteredEntries = allEntries.filter { $0.clientId == clientA.id }
+        let cMap = [clientA.id: clientA, clientB.id: clientB]
+        let tMap = [taskA1.id: taskA1, taskA2.id: taskA2, taskB1.id: taskB1]
+
+        // suggestedFilename for single client
+        #expect(
+            ReportExporter.suggestedFilename(entries: filteredEntries, clientsById: cMap, periodLabel: "Dec 2026", format: .csv)
+            == "Time Log - Acme Corp - Dec 2026.csv"
+        )
+        #expect(
+            ReportExporter.suggestedFilename(entries: filteredEntries, clientsById: cMap, periodLabel: "Dec 2026", format: .pdf)
+            == "Time Log - Acme Corp - Dec 2026.pdf"
+        )
+        #expect(
+            ReportExporter.suggestedFilename(entries: filteredEntries, clientsById: cMap, periodLabel: "Dec 2026", format: .json)
+            == "Time Log - Acme Corp - Dec 2026.json"
+        )
+
+        // Custom column order & titles with client/task/earnings hidden (matching user export settings)
+        for grouping in [ExportGrouping.chronological, .byDay, .byClient, .byTask] {
+            let opts = ExportOptions(
+                includeRatesAndTotals: false,
+                includeNotes: true,
+                applyRounding: true,
+                grouping: grouping,
+                title: "Hourhand Timesheet — Dec 2026",
+                timeSpanFormat: .decimal,
+                includeTotalRow: true,
+                currencyCode: "USD",
+                includeStartTime: false,
+                includeEndTime: false,
+                includeClient: false,
+                includeTask: false,
+                includeWorkingTime: true,
+                separateHoursMinutes: false,
+                columnTitles: [.description: "Notes", .workingTime: "Time"],
+                columnOrder: [.client, .date, .start, .end, .task, .description, .workingTime, .earnings]
+            )
+
+            // CSV
+            let csv = ReportExporter.generateTimesheetCSV(
+                entries: filteredEntries,
+                clientsById: cMap,
+                tasksById: tMap,
+                options: opts,
+                referenceDate: t0
+            )
+            let csvLines = csv.components(separatedBy: "\n").filter { !$0.isEmpty }
+            #expect(csvLines.first == "Date,Notes,Time")
+            #expect(csv.contains("Built export endpoint"))
+            #expect(csv.contains("Reviewed PR #42"))
+            #expect(!csv.contains("Other client work"))
+            #expect(csvLines.last?.hasPrefix("Total,") == true)
+
+            // JSON
+            let jsonData = try ReportExporter.generateJSON(
+                entries: filteredEntries,
+                clientsById: cMap,
+                tasksById: tMap,
+                options: opts,
+                referenceDate: t0
+            )
+            let parsed = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any]
+            #expect((parsed?["rowCount"] as? Int) == 2)
+            let jsonEntries = parsed?["entries"] as? [[String: Any]] ?? []
+            #expect(jsonEntries.count == 2)
+            #expect(jsonEntries.allSatisfy { ($0["Notes"] as? String) != "Other client work" })
+
+            // PDF
+            let pdfData = ReportExporter.generatePDF(
+                entries: filteredEntries,
+                clientsById: cMap,
+                tasksById: tMap,
+                options: opts,
+                referenceDate: t0
+            )
+            #expect(String(decoding: pdfData.prefix(4), as: UTF8.self) == "%PDF")
+            let pdfText = PDFDocument(data: pdfData)?.string ?? ""
+            #expect(pdfText.contains("Built export endpoint"))
+            #expect(!pdfText.contains("Other client work"))
+            #expect(pdfText.contains("Total"))
+        }
+    }
 }

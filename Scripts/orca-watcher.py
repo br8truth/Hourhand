@@ -147,6 +147,10 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def format_iso_utc(ts: float) -> str:
+    return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def load_json(path: Path, default):
     try:
         if path.exists():
@@ -242,13 +246,70 @@ _INACTIVE_AGENT_STATES = {
     "cancelled", "canceled", "exited",
 }
 DEFAULT_IDLE_GRACE_SECONDS = 45
+START_CONFIRM_POLLS = 2
+
+_BACKGROUND_SYSTEM_SESSION_NAMES = {
+    "look around",
+    "look-around",
+    "look_around",
+    "lookaround",
+    "tidy-up",
+    "tidy up",
+    "tidy_up",
+    "tidyup",
+}
+
+_BACKGROUND_SYSTEM_PROMPT_PREFIXES = (
+    "look around:",
+    "tidy-up:",
+    "tidy up:",
+)
+
+
+def is_background_system_agent(agent: dict) -> bool:
+    """Return True for Orca internal background/maintenance runs (Look around, Tidy-up, unlisted)."""
+    if not isinstance(agent, dict):
+        return False
+    for flag in ("background", "isBackground", "internal", "hidden", "isSystem"):
+        if agent.get(flag) is True:
+            return True
+
+    activity = agent.get("activity")
+    if isinstance(activity, dict) and activity.get("listed") is False:
+        return True
+
+    name_fields = [
+        agent.get("conversationName"),
+        agent.get("displayName"),
+        agent.get("taskTitle"),
+        activity.get("title") if isinstance(activity, dict) else None,
+    ]
+    for raw_name in name_fields:
+        if isinstance(raw_name, str):
+            norm_name = re.sub(r"\s+", " ", raw_name.strip().lower())
+            if norm_name in _BACKGROUND_SYSTEM_SESSION_NAMES:
+                return True
+
+    prompt = agent.get("prompt")
+    if isinstance(prompt, str):
+        norm_prompt = re.sub(r"\s+", " ", prompt.strip().lower())
+        if any(norm_prompt.startswith(prefix) for prefix in _BACKGROUND_SYSTEM_PROMPT_PREFIXES):
+            return True
+        if "this run only reads." in norm_prompt and "suggestions list" in norm_prompt:
+            return True
+        if "tidy your memory using your chats since your last tidy-up" in norm_prompt:
+            return True
+
+    return False
 
 
 def is_agent_working(agent: dict) -> bool:
-    """Return True ONLY when an agent is genuinely running/working/streaming."""
+    """Return True ONLY when a non-background agent is genuinely running/working/streaming."""
     if not isinstance(agent, dict):
         return False
     if agent.get("interrupted") is True:
+        return False
+    if is_background_system_agent(agent):
         return False
 
     main_agent = agent.get("mainAgent")
@@ -859,7 +920,7 @@ def collect_rule_session_snippets(
 
         # Active or session-updated agents inside this worktree
         for agent in wt.get("agents") or []:
-            if not isinstance(agent, dict):
+            if not isinstance(agent, dict) or is_background_system_agent(agent):
                 continue
             activity = agent.get("activity") or {}
             agent_working = is_agent_working(agent)
@@ -1085,7 +1146,15 @@ def poll_once(state: dict):
 
         rs = rule_states.setdefault(
             rule_id,
-            {"tracking": False, "idleSince": None, "lastWorkingAt": None, "sessionStartedAt": None, "sessionSnippets": []},
+            {
+                "tracking": False,
+                "idleSince": None,
+                "lastWorkingAt": None,
+                "sessionStartedAt": None,
+                "sessionSnippets": [],
+                "pendingActiveSince": None,
+                "pendingActivePolls": 0,
+            },
         )
 
         # If this rule's source key changed while an old auto-timer was tracked, stop the old one cleanly
@@ -1123,67 +1192,97 @@ def poll_once(state: dict):
                 active_id = active_auto_by_tuple.get(rule_tuple)
                 rs["tracking"] = True
                 rs["activeEntryId"] = active_id
+                rs["pendingActiveSince"] = None
+                rs["pendingActivePolls"] = 0
                 if rs.get("sessionStartedAt") is None:
                     timer_info = active_auto_by_id.get(active_id) or {}
                     rs["sessionStartedAt"] = parse_iso_timestamp(timer_info.get("startTime")) or now_ts
                     rs["sessionSnippets"] = []
             else:
-                start_cmd = [
-                    CLI_BIN,
-                    "start",
-                    "--client",
-                    client_name,
-                    "--task",
-                    task_name,
-                    "--note",
-                    task_name,
-                    "--auto",
-                    "--merge-today",
-                    "--source",
-                    source_key,
-                ]
-                client_rounding_raw = rule.get("clientRoundingMinutes")
-                if client_rounding_raw is not None:
+                if is_sleep_gap:
+                    # Never combine a pre-sleep blip with a post-wake poll into a confirmed start
+                    rs["pendingActiveSince"] = None
+                    rs["pendingActivePolls"] = 0
+
+                if rs.get("pendingActiveSince") is None:
+                    rs["pendingActiveSince"] = now_ts
+                    rs["pendingActivePolls"] = 1
+                else:
+                    rs["pendingActivePolls"] = int(rs.get("pendingActivePolls") or 0) + 1
+
+                if rs["pendingActivePolls"] >= START_CONFIRM_POLLS:
+                    raw_pending_since = rs.get("pendingActiveSince")
                     try:
-                        client_rounding = max(0, int(client_rounding_raw))
-                    except (ValueError, TypeError):
-                        client_rounding = None
-                    if client_rounding is not None and rounding != client_rounding:
-                        start_cmd.extend(["--rounding", str(rounding)])
-                rc_start, start_out, _ = run_cmd(start_cmd)
-                if rc_start == 0:
-                    parts = start_out.split()
-                    started_id = parts[1] if len(parts) >= 2 else None
-                    if start_out.startswith("STARTED"):
-                        rs["tracking"] = True
-                        rs["activeEntryId"] = started_id
-                        rs["sessionStartedAt"] = now_ts
-                        rs["sessionSnippets"] = []
-                        append_event(
-                            state,
-                            rule_name,
-                            display_bot,
-                            "started",
-                            f"Started {client_name} / {task_name}",
-                        )
-                    elif start_out.startswith("ALREADY_RUNNING"):
-                        rs["tracking"] = True
-                        rs["activeEntryId"] = started_id
-                        if rs.get("sessionStartedAt") is None:
-                            timer_info = active_auto_by_id.get(started_id) or {}
-                            rs["sessionStartedAt"] = parse_iso_timestamp(timer_info.get("startTime")) or now_ts
+                        pending_since_ts = float(raw_pending_since) if raw_pending_since is not None else now_ts
+                    except (TypeError, ValueError):
+                        pending_since_ts = now_ts
+                    max_backdate_window = max(POLL_INTERVAL * 3, 45)
+                    backdated_start_ts = max(now_ts - max_backdate_window, min(pending_since_ts, now_ts))
+
+                    start_cmd = [
+                        CLI_BIN,
+                        "start",
+                        "--client",
+                        client_name,
+                        "--task",
+                        task_name,
+                        "--note",
+                        task_name,
+                        "--auto",
+                        "--merge-today",
+                        "--source",
+                        source_key,
+                        "--start",
+                        format_iso_utc(backdated_start_ts),
+                    ]
+                    client_rounding_raw = rule.get("clientRoundingMinutes")
+                    if client_rounding_raw is not None:
+                        try:
+                            client_rounding = max(0, int(client_rounding_raw))
+                        except (ValueError, TypeError):
+                            client_rounding = None
+                        if client_rounding is not None and rounding != client_rounding:
+                            start_cmd.extend(["--rounding", str(rounding)])
+                    rc_start, start_out, _ = run_cmd(start_cmd)
+                    if rc_start == 0:
+                        parts = start_out.split()
+                        started_id = parts[1] if len(parts) >= 2 else None
+                        if start_out.startswith("STARTED"):
+                            rs["tracking"] = True
+                            rs["activeEntryId"] = started_id
+                            rs["sessionStartedAt"] = backdated_start_ts
                             rs["sessionSnippets"] = []
-                    elif start_out.startswith("IGNORED_MANUAL_ACTIVE"):
-                        # Hands-off rule: manual timer is active, do not touch
-                        if rs.get("lastNotice") != "manual":
+                            rs["pendingActiveSince"] = None
+                            rs["pendingActivePolls"] = 0
                             append_event(
                                 state,
                                 rule_name,
                                 display_bot,
-                                "skipped_manual",
-                                "Skipped auto-start because a manual timer is active",
+                                "started",
+                                f"Started {client_name} / {task_name}",
                             )
-                            rs["lastNotice"] = "manual"
+                        elif start_out.startswith("ALREADY_RUNNING"):
+                            rs["tracking"] = True
+                            rs["activeEntryId"] = started_id
+                            rs["pendingActiveSince"] = None
+                            rs["pendingActivePolls"] = 0
+                            if rs.get("sessionStartedAt") is None:
+                                timer_info = active_auto_by_id.get(started_id) or {}
+                                rs["sessionStartedAt"] = parse_iso_timestamp(timer_info.get("startTime")) or backdated_start_ts
+                                rs["sessionSnippets"] = []
+                        elif start_out.startswith("IGNORED_MANUAL_ACTIVE"):
+                            # Hands-off rule: manual timer is active, do not touch or retain stale backdate
+                            rs["pendingActiveSince"] = None
+                            rs["pendingActivePolls"] = 0
+                            if rs.get("lastNotice") != "manual":
+                                append_event(
+                                    state,
+                                    rule_name,
+                                    display_bot,
+                                    "skipped_manual",
+                                    "Skipped auto-start because a manual timer is active",
+                                )
+                                rs["lastNotice"] = "manual"
 
             # Collect session activity snippets while auto-timer is active
             if rs.get("tracking"):
@@ -1200,6 +1299,8 @@ def poll_once(state: dict):
                     pass
         else:
             rs["lastNotice"] = None
+            rs["pendingActiveSince"] = None
+            rs["pendingActivePolls"] = 0
             has_live_auto = rule_tuple in active_auto_by_tuple
             if has_live_auto:
                 active_id = active_auto_by_tuple.get(rule_tuple)

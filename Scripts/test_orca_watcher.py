@@ -505,6 +505,9 @@ class TestSummarizeSessionWork(unittest.TestCase):
                 self.mod._RUNTIME_STATE["lastPollMono"] = None
                 self.mod._RUNTIME_STATE["idleSinceMono"].clear()
                 state = {"lastPollTs": time.time() - 15, "rules": {}, "recentEvents": []}
+                # Requires 2 consecutive active polls to confirm start (prevents 1-poll ghost blips)
+                self.mod.poll_once(state)
+                self.assertEqual(len(start_calls), 0)
                 self.mod.poll_once(state)
                 return list(start_calls)
 
@@ -605,10 +608,14 @@ class TestSummarizeSessionWork(unittest.TestCase):
 
             state = {"lastPollTs": day1_s1_start - 15, "rules": {}, "recentEvents": [], "dailyTopics": {}}
 
-            # Day 1, Session 1: Authentication work
+            # Day 1, Session 1: Authentication work (2 consecutive active polls to confirm)
+            self.mod.poll_once(state)
+            self.assertEqual(len(start_calls), 0)
+            current_now[0] = day1_s1_start + 15
             self.mod.poll_once(state)
             self.assertEqual(len(start_calls), 1)
             self.assertIn("--merge-today", start_calls[0])
+            self.assertIn("--start", start_calls[0])
 
             # Stop Session 1 after idle grace
             current_now[0] = day1_s1_stop
@@ -624,6 +631,9 @@ class TestSummarizeSessionWork(unittest.TestCase):
             current_now[0] = day1_s2_start
             current_working[0] = True
             current_pr_title[0] = "Responsive modal layout and CSS styling"
+            self.mod.poll_once(state)
+            self.assertEqual(len(start_calls), 1)
+            current_now[0] = day1_s2_start + 15
             self.mod.poll_once(state)
             self.assertEqual(len(start_calls), 2)
             self.assertIn("--merge-today", start_calls[1])
@@ -648,6 +658,8 @@ class TestSummarizeSessionWork(unittest.TestCase):
             current_working[0] = True
             current_pr_title[0] = "Add PDF invoice export"
             self.mod.poll_once(state)
+            current_now[0] = day2_s1_start + 15
+            self.mod.poll_once(state)
             self.assertNotIn("r-agent-merge:2026-12-15", state["dailyTopics"])
             self.assertIn("r-agent-merge:2026-12-16", state["dailyTopics"])
 
@@ -662,6 +674,212 @@ class TestSummarizeSessionWork(unittest.TestCase):
             self.assertEqual(note3, "Develop Portal Create-Quote Page — PDF & Document Export")
             self.assertNotIn("Authentication", note3)
             self.assertNotIn("UI Polish", note3)
+        finally:
+            self.mod.run_cmd = orig_run_cmd
+            self.mod.time.time = orig_time
+
+    def test_look_around_and_tidy_up_background_runs_never_create_ghost_entries(self):
+        # Live-shaped Orca Look-Around and Tidy-up agents on ACME PORTAL
+        look_around_agent = {
+            "orcaSessionId": "5cf0ef07-6104-45aa-bd9e-7084fa657016",
+            "state": "working",
+            "conversationName": "Look around",
+            "prompt": "Look around: find what is waiting on your owner and suggest up to 5 next steps for their Suggestions list. This run only reads.",
+            "mainAgent": {"state": "working"},
+            "activity": {"listed": True, "status": "working", "title": "Look around"},
+        }
+        tidy_up_agent = {
+            "orcaSessionId": "98e56ece-68a6-43c6-899e-11ef3ef179d8",
+            "state": "working",
+            "conversationName": "Tidy-up",
+            "prompt": "Tidy-up: tidy your memory using your chats since your last tidy-up. You have no tools in this run.",
+            "mainAgent": {"state": "working"},
+            "activity": {"listed": True, "status": "working", "title": "Tidy-up"},
+        }
+        unlisted_bg_agent = {
+            "state": "working",
+            "conversationName": "Home",
+            "activity": {"listed": False, "status": "working", "title": "Home"},
+        }
+        flagged_bg_agent = {
+            "state": "working",
+            "background": True,
+            "conversationName": "Home",
+        }
+        idle_home_agent = {
+            "orcaSessionId": "7d46e3f1-2bcf-4295-b43f-8bbfdff6e554",
+            "state": "done",
+            "conversationName": "ACME PORTAL",
+            "prompt": "Does REST have FULL control of Read and Write abilities on Opportunities and Quotes?",
+            "mainAgent": {"state": "done"},
+            "activity": {"listed": True, "status": "done", "title": "Home"},
+        }
+
+        for bg_agent in (look_around_agent, tidy_up_agent, unlisted_bg_agent, flagged_bg_agent):
+            self.assertTrue(self.mod.is_background_system_agent(bg_agent))
+            self.assertFalse(self.mod.is_agent_working(bg_agent))
+            wt = {
+                "bot": "ACME PORTAL",
+                "repo": "Bots",
+                "displayName": "ACME PORTAL",
+                "status": "working",
+                "agents": [idle_home_agent, bg_agent],
+            }
+            self.assertFalse(self.mod.is_worktree_working(wt))
+
+        # Real user chat that merely mentions "look around" in prose MUST still be tracked!
+        real_user_agent = {
+            "orcaSessionId": "7d46e3f1-2bcf-4295-b43f-8bbfdff6e554",
+            "state": "working",
+            "conversationName": "ACME PORTAL",
+            "prompt": "Can you look around the repo and check the REST quote endpoint?",
+            "mainAgent": {"state": "working"},
+            "activity": {"listed": True, "status": "working", "title": "Home"},
+        }
+        self.assertFalse(self.mod.is_background_system_agent(real_user_agent))
+        self.assertTrue(self.mod.is_agent_working(real_user_agent))
+
+        # End-to-end poll_once across 3 consecutive polls of a Look-Around run -> ZERO starts!
+        orig_run_cmd = self.mod.run_cmd
+        start_calls = []
+        try:
+            def fake_run_cmd(cmd, timeout=15):
+                if "rules" in cmd:
+                    return 0, json.dumps([{
+                        "id": "r-agent-ghost",
+                        "name": "Auto · ACME PORTAL",
+                        "botPattern": "ACME PORTAL",
+                        "worktreePattern": "",
+                        "includeSpawnedWorkers": True,
+                        "clientName": "Acme Corp",
+                        "taskName": "Develop Portal Create-Quote Page",
+                        "idleGraceSeconds": 45,
+                        "roundingMinutes": 5,
+                        "clientRoundingMinutes": 5,
+                        "isEnabled": True,
+                    }]), ""
+                if "status" in cmd:
+                    return 0, json.dumps({"activeTimers": []}), ""
+                if "worktree" in cmd:
+                    return 0, json.dumps({
+                        "result": {
+                            "worktrees": [{
+                                "bot": "ACME PORTAL",
+                                "repo": "Bots",
+                                "displayName": "ACME PORTAL",
+                                "status": "working",
+                                "agents": [idle_home_agent, look_around_agent],
+                            }]
+                        }
+                    }), ""
+                if "start" in cmd:
+                    start_calls.append(cmd)
+                    return 0, "STARTED ghost-1", ""
+                return 0, "", ""
+
+            self.mod.run_cmd = fake_run_cmd
+            self.mod._RUNTIME_STATE["lastPollMono"] = None
+            self.mod._RUNTIME_STATE["idleSinceMono"].clear()
+            state = {"lastPollTs": time.time() - 15, "rules": {}, "recentEvents": []}
+            for _ in range(3):
+                self.mod.poll_once(state)
+            self.assertEqual(start_calls, [])
+        finally:
+            self.mod.run_cmd = orig_run_cmd
+
+    def test_single_poll_blip_ignored_and_two_polls_backdates_start_time(self):
+        orig_run_cmd = self.mod.run_cmd
+        orig_time = self.mod.time.time
+        start_calls = []
+        base_ts = time.mktime((2026, 12, 16, 10, 0, 0, 0, 0, -1))
+        current_now = [base_ts]
+        current_working = [True]
+
+        try:
+            self.mod.time.time = lambda: current_now[0]
+
+            def fake_run_cmd(cmd, timeout=15):
+                if "rules" in cmd:
+                    return 0, json.dumps([{
+                        "id": "r-debounce",
+                        "name": "Auto · ACME PORTAL",
+                        "botPattern": "ACME PORTAL",
+                        "worktreePattern": "",
+                        "includeSpawnedWorkers": True,
+                        "clientName": "Acme Corp",
+                        "taskName": "Develop Portal Create-Quote Page",
+                        "idleGraceSeconds": 45,
+                        "roundingMinutes": 5,
+                        "clientRoundingMinutes": 5,
+                        "isEnabled": True,
+                    }]), ""
+                if "status" in cmd:
+                    return 0, json.dumps({"activeTimers": []}), ""
+                if "worktree" in cmd:
+                    st = "working" if current_working[0] else "done"
+                    return 0, json.dumps({
+                        "result": {
+                            "worktrees": [{
+                                "bot": "ACME PORTAL",
+                                "repo": "Bots",
+                                "displayName": "ACME PORTAL",
+                                "status": st,
+                                "agents": [{"state": st, "conversationName": "ACME PORTAL", "activity": {"listed": True, "status": st, "title": "Home"}}],
+                            }]
+                        }
+                    }), ""
+                if "bot" in cmd and "chats" in cmd:
+                    return 0, json.dumps({"result": {"bot": "ACME PORTAL", "chats": []}}), ""
+                if "start" in cmd:
+                    start_calls.append(cmd)
+                    return 0, "STARTED entry-real-1", ""
+                return 0, "", ""
+
+            self.mod.run_cmd = fake_run_cmd
+            self.mod._RUNTIME_STATE["lastPollMono"] = None
+            self.mod._RUNTIME_STATE["idleSinceMono"].clear()
+            state = {"lastPollTs": base_ts - 15, "rules": {}, "recentEvents": []}
+
+            # 1) Single-poll blip: working -> idle -> NEVER creates an entry!
+            current_working[0] = True
+            self.mod.poll_once(state)
+            self.assertEqual(len(start_calls), 0)
+            self.assertEqual(state["rules"]["r-debounce"]["pendingActivePolls"], 1)
+
+            current_now[0] = base_ts + 15
+            current_working[0] = False
+            self.mod.poll_once(state)
+            self.assertEqual(len(start_calls), 0)
+            self.assertEqual(state["rules"]["r-debounce"]["pendingActivePolls"], 0)
+            self.assertIsNone(state["rules"]["r-debounce"]["pendingActiveSince"])
+
+            # 2) Pre-sleep blip + sleep gap + single post-wake poll -> NEVER combines into a start!
+            current_now[0] = base_ts + 30
+            current_working[0] = True
+            self.mod.poll_once(state)
+            self.assertEqual(len(start_calls), 0)
+            self.assertEqual(state["rules"]["r-debounce"]["pendingActivePolls"], 1)
+
+            # Simulate 10-minute sleep gap (600s > sleep_gap_threshold)
+            wake_ts = base_ts + 630
+            current_now[0] = wake_ts
+            self.mod._RUNTIME_STATE["lastPollMono"] = None
+            self.mod.poll_once(state)
+            # Wake poll resets pre-sleep pending and counts as poll 1, NOT poll 2
+            self.assertEqual(len(start_calls), 0)
+            self.assertEqual(state["rules"]["r-debounce"]["pendingActivePolls"], 1)
+            self.assertEqual(state["rules"]["r-debounce"]["pendingActiveSince"], wake_ts)
+
+            # 3) Second consecutive active poll 15s later -> confirms start AND backdates --start to wake_ts!
+            current_now[0] = wake_ts + 15
+            self.mod.poll_once(state)
+            self.assertEqual(len(start_calls), 1)
+            cmd = start_calls[0]
+            self.assertIn("--start", cmd)
+            passed_start = cmd[cmd.index("--start") + 1]
+            self.assertEqual(passed_start, self.mod.format_iso_utc(wake_ts))
+            self.assertTrue(state["rules"]["r-debounce"]["tracking"])
+            self.assertEqual(state["rules"]["r-debounce"]["sessionStartedAt"], wake_ts)
         finally:
             self.mod.run_cmd = orig_run_cmd
             self.mod.time.time = orig_time

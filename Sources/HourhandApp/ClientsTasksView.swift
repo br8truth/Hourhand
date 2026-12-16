@@ -1084,6 +1084,45 @@ private struct ClientRoundingMenuControl: View {
     }
 }
 
+struct PopoverDeleteIconButton: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var helpText: String = "Delete"
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Button(action: action) {
+            PhosphorIcon(.trash, size: 15, strokeWidth: 1.75, fillOpacity: isHovered ? 0.24 : 0.12)
+                .foregroundStyle(isHovered ? Color.red : Color.secondary)
+                .frame(width: 28, height: 26)
+                .background(
+                    shape.fill(
+                        isHovered
+                            ? Color.red.opacity(scheme == .dark ? 0.18 : 0.11)
+                            : Color.clear
+                    )
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        isHovered
+                            ? Color.red.opacity(scheme == .dark ? 0.30 : 0.20)
+                            : Color.clear,
+                        lineWidth: 0.5
+                    )
+                )
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+        .help(helpText)
+        .accessibilityLabel(helpText)
+    }
+}
+
 struct ClientEditorPopover: View {
     @EnvironmentObject var vm: AppViewModel
     @Environment(\.colorScheme) private var scheme
@@ -1104,7 +1143,11 @@ struct ClientEditorPopover: View {
     @State private var isNameHovered = false
     @State private var isRateHovered = false
     @State private var isHexHovered = false
-    @State private var didSave = false
+    @State private var hasAppeared = false
+    @State private var didDelete = false
+    @State private var didCancelNew = false
+    @State private var didCreateNew = false
+    @State private var debounceTask: Task<Void, Never>? = nil
     @FocusState private var isNameFocused: Bool
     @FocusState private var isRateFocused: Bool
     @FocusState private var isHexFocused: Bool
@@ -1147,10 +1190,6 @@ struct ClientEditorPopover: View {
         return "#\(raw.uppercased())"
     }
 
-    private var isSaveDisabled: Bool {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parsedRate == nil || normalizedHex == nil
-    }
-
     var body: some View {
         let activeAccent = AppTheme.resolved(from: selectedThemeRaw).accentColor(for: scheme)
         let t = HVTheme(scheme: scheme, accent: activeAccent)
@@ -1177,7 +1216,7 @@ struct ClientEditorPopover: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isNameFocused)
                 .onHover { isNameHovered = $0 }
                 .onSubmit {
-                    saveIfValid()
+                    handleSubmit()
                 }
 
             Rectangle()
@@ -1204,7 +1243,7 @@ struct ClientEditorPopover: View {
                                 .foregroundStyle(parsedRate == nil ? .red : .primary)
                                 .focused($isRateFocused)
                                 .onSubmit {
-                                    saveIfValid()
+                                    handleSubmit()
                                 }
                         }
                         .frame(width: 100, alignment: .leading)
@@ -1259,6 +1298,9 @@ struct ClientEditorPopover: View {
                                     isSelected: isSelected
                                 ) {
                                     colorHex = swatch.hex
+                                    if existing != nil {
+                                        flushExistingEdits()
+                                    }
                                 }
                             }
                         }
@@ -1279,7 +1321,7 @@ struct ClientEditorPopover: View {
                                 .foregroundStyle(normalizedHex == nil ? .red : .primary)
                                 .focused($isHexFocused)
                                 .onSubmit {
-                                    saveIfValid()
+                                    handleSubmit()
                                 }
                         }
                         .frame(width: 112, alignment: .leading)
@@ -1305,16 +1347,24 @@ struct ClientEditorPopover: View {
                     }
                 }
 
-                if existing != nil {
+                if let existing {
                     GridRow(alignment: .center) {
                         Text("Archived:")
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
 
-                        Toggle("", isOn: $isArchived)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
+                        HStack(spacing: 8) {
+                            Toggle("", isOn: $isArchived)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .accessibilityLabel("Archived")
+                            Spacer()
+                            PopoverDeleteIconButton {
+                                deleteExisting(existing)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
@@ -1333,44 +1383,40 @@ struct ClientEditorPopover: View {
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: parsedRate == nil || normalizedHex == nil)
-
-            Rectangle()
-                .fill(t.hairline)
-                .frame(height: 1 / scale)
-
-            // Footer: Delete (left, editing only), Cancel + Save (right)
-            HStack(spacing: 8) {
-                if let existing {
-                    HVButton(title: "Delete", icon: .trash, style: .danger) {
-                        vm.softDeleteClient(existing)
-                        isPresented = false
-                    }
-                }
-                Spacer()
-                HVButton(title: "Cancel", style: .neutral, shortcut: .cancelAction) {
-                    isPresented = false
-                }
-
-                HVButton(
-                    title: "Save",
-                    style: .accent,
-                    isDisabled: isSaveDisabled,
-                    shortcut: .defaultAction
-                ) {
-                    saveIfValid()
-                }
-            }
-            .padding(.top, 2)
         }
         .padding(16)
         .frame(width: 336)
-        .onExitCommand { isPresented = false }
+        .onExitCommand { handleEscape() }
         .onKeyPress(.escape) {
-            isPresented = false
+            handleEscape()
             return .handled
         }
+        .onChange(of: name) { _, _ in
+            scheduleDebouncedSave()
+        }
+        .onChange(of: rateText) { _, _ in
+            scheduleDebouncedSave()
+        }
+        .onChange(of: colorHex) { _, _ in
+            scheduleDebouncedSave()
+        }
+        .onChange(of: roundingMinutes) { _, _ in
+            if existing != nil && hasAppeared {
+                flushExistingEdits()
+            }
+        }
+        .onChange(of: isArchived) { _, _ in
+            if existing != nil && hasAppeared {
+                flushExistingEdits()
+            }
+        }
         .onAppear {
-            didSave = false
+            debounceTask?.cancel()
+            debounceTask = nil
+            hasAppeared = false
+            didDelete = false
+            didCancelNew = false
+            didCreateNew = false
             if let existing {
                 name = existing.name
                 colorHex = existing.colorHex
@@ -1387,21 +1433,95 @@ struct ClientEditorPopover: View {
                     isNameFocused = true
                 }
             }
+            hasAppeared = true
+        }
+        .onDisappear {
+            debounceTask?.cancel()
+            debounceTask = nil
+            guard !didDelete else { return }
+            if existing != nil {
+                flushExistingEdits()
+            } else if !didCancelNew && !didCreateNew {
+                createNewIfValid()
+            }
         }
     }
 
-    private func saveIfValid() {
-        guard !didSave else { return }
+    private func scheduleDebouncedSave() {
+        guard existing != nil, hasAppeared, !didDelete else { return }
+        debounceTask?.cancel()
+        debounceTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            flushExistingEdits()
+        }
+    }
+
+    private func flushExistingEdits() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        guard let existing, !didDelete else { return }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty, let rate = parsedRate, let validHex = normalizedHex else { return }
-        didSave = true
-        var client = existing ?? Client(name: trimmedName)
-        client.name = trimmedName
+        let current = vm.client(for: existing.id) ?? existing
+        guard current.name != trimmedName
+            || current.colorHex != validHex
+            || current.defaultHourlyRate != rate
+            || current.roundingMinutes != roundingMinutes
+            || current.isArchived != isArchived else {
+            return
+        }
+        var updated = current
+        updated.name = trimmedName
+        updated.colorHex = validHex
+        updated.defaultHourlyRate = rate
+        updated.roundingMinutes = roundingMinutes
+        updated.isArchived = isArchived
+        vm.saveClient(updated)
+    }
+
+    private func createNewIfValid() {
+        guard existing == nil, !didCreateNew, !didCancelNew, !didDelete else { return }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, let rate = parsedRate, let validHex = normalizedHex else { return }
+        didCreateNew = true
+        var client = Client(name: trimmedName)
         client.colorHex = validHex
         client.defaultHourlyRate = rate
         client.roundingMinutes = roundingMinutes
         client.isArchived = isArchived
         vm.saveClient(client)
+    }
+
+    private func handleSubmit() {
+        if existing != nil {
+            flushExistingEdits()
+            isPresented = false
+        } else {
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedName.isEmpty {
+                isPresented = false
+            } else if parsedRate != nil && normalizedHex != nil {
+                createNewIfValid()
+                isPresented = false
+            }
+        }
+    }
+
+    private func handleEscape() {
+        if existing != nil {
+            flushExistingEdits()
+        } else {
+            didCancelNew = true
+        }
+        isPresented = false
+    }
+
+    private func deleteExisting(_ client: Client) {
+        debounceTask?.cancel()
+        debounceTask = nil
+        didDelete = true
+        vm.softDeleteClient(client)
         isPresented = false
     }
 }
@@ -1423,7 +1543,11 @@ struct SavedEntryEditorPopover: View {
     @State private var isArchived: Bool
     @State private var isNameHovered = false
     @State private var isRateHovered = false
-    @State private var didSave = false
+    @State private var hasAppeared = false
+    @State private var didDelete = false
+    @State private var didCancelNew = false
+    @State private var didCreateNew = false
+    @State private var debounceTask: Task<Void, Never>? = nil
     @FocusState private var isNameFocused: Bool
     @FocusState private var isRateFocused: Bool
 
@@ -1467,10 +1591,6 @@ struct SavedEntryEditorPopover: View {
         return "Inherit"
     }
 
-    private var isSaveDisabled: Bool {
-        clientId.isEmpty || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isRateInvalid
-    }
-
     var body: some View {
         let activeAccent = AppTheme.resolved(from: selectedThemeRaw).accentColor(for: scheme)
         let t = HVTheme(scheme: scheme, accent: activeAccent)
@@ -1497,7 +1617,7 @@ struct SavedEntryEditorPopover: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isNameFocused)
                 .onHover { isNameHovered = $0 }
                 .onSubmit {
-                    saveIfValid()
+                    handleSubmit()
                 }
 
             Rectangle()
@@ -1539,7 +1659,7 @@ struct SavedEntryEditorPopover: View {
                                 .foregroundStyle(isRateInvalid ? .red : .primary)
                                 .focused($isRateFocused)
                                 .onSubmit {
-                                    saveIfValid()
+                                    handleSubmit()
                                 }
                         }
                         .frame(width: 100, alignment: .leading)
@@ -1569,16 +1689,24 @@ struct SavedEntryEditorPopover: View {
                     }
                 }
 
-                if existing != nil {
+                if let existing {
                     GridRow(alignment: .center) {
                         Text("Archived:")
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
 
-                        Toggle("", isOn: $isArchived)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
+                        HStack(spacing: 8) {
+                            Toggle("", isOn: $isArchived)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .accessibilityLabel("Archived")
+                            Spacer()
+                            PopoverDeleteIconButton {
+                                deleteExisting(existing)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
@@ -1589,43 +1717,37 @@ struct SavedEntryEditorPopover: View {
                     .foregroundStyle(.red)
                     .transition(.opacity)
             }
-
-            Rectangle()
-                .fill(t.hairline)
-                .frame(height: 1 / scale)
-
-            // Footer: Delete (left, editing only), Cancel + Save (right)
-            HStack(spacing: 8) {
-                if let existing {
-                    HVButton(title: "Delete", icon: .trash, style: .danger) {
-                        vm.softDeleteTask(existing)
-                        isPresented = false
-                    }
-                }
-                Spacer()
-                HVButton(title: "Cancel", style: .neutral, shortcut: .cancelAction) {
-                    isPresented = false
-                }
-                HVButton(
-                    title: "Save",
-                    style: .accent,
-                    isDisabled: isSaveDisabled,
-                    shortcut: .defaultAction
-                ) {
-                    saveIfValid()
-                }
-            }
-            .padding(.top, 2)
         }
         .padding(16)
         .frame(width: 336)
-        .onExitCommand { isPresented = false }
+        .onExitCommand { handleEscape() }
         .onKeyPress(.escape) {
-            isPresented = false
+            handleEscape()
             return .handled
         }
+        .onChange(of: name) { _, _ in
+            scheduleDebouncedSave()
+        }
+        .onChange(of: rateOverrideText) { _, _ in
+            scheduleDebouncedSave()
+        }
+        .onChange(of: clientId) { _, _ in
+            if existing != nil && hasAppeared {
+                flushExistingEdits()
+            }
+        }
+        .onChange(of: isArchived) { _, _ in
+            if existing != nil && hasAppeared {
+                flushExistingEdits()
+            }
+        }
         .onAppear {
-            didSave = false
+            debounceTask?.cancel()
+            debounceTask = nil
+            hasAppeared = false
+            didDelete = false
+            didCancelNew = false
+            didCreateNew = false
             if let existing {
                 clientId = existing.clientId
                 name = existing.name
@@ -1640,22 +1762,107 @@ struct SavedEntryEditorPopover: View {
                     isNameFocused = true
                 }
             }
+            hasAppeared = true
+        }
+        .onDisappear {
+            debounceTask?.cancel()
+            debounceTask = nil
+            guard !didDelete else { return }
+            if existing != nil {
+                flushExistingEdits()
+            } else if !didCancelNew && !didCreateNew {
+                createNewIfValid()
+            }
         }
     }
 
-    private func saveIfValid() {
-        guard !didSave else { return }
+    private func scheduleDebouncedSave() {
+        guard existing != nil, hasAppeared, !didDelete else { return }
+        debounceTask?.cancel()
+        debounceTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            flushExistingEdits()
+        }
+    }
+
+    private func flushExistingEdits() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        guard let existing, !didDelete else { return }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedRate = rateOverrideText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clientId.isEmpty, !trimmedName.isEmpty else { return }
-        if !trimmedRate.isEmpty && AppCurrency.parseRate(trimmedRate) == nil { return }
-        didSave = true
-        var task = existing ?? TaskItem(clientId: clientId, name: trimmedName)
-        task.clientId = clientId
-        task.name = trimmedName
-        task.hourlyRateOverride = trimmedRate.isEmpty ? nil : AppCurrency.parseRate(trimmedRate)
+        let parsedOverride: Double?
+        if trimmedRate.isEmpty {
+            parsedOverride = nil
+        } else {
+            guard let rate = AppCurrency.parseRate(trimmedRate) else { return }
+            parsedOverride = rate
+        }
+        let current = vm.task(for: existing.id) ?? existing
+        guard current.clientId != clientId
+            || current.name != trimmedName
+            || current.hourlyRateOverride != parsedOverride
+            || current.isArchived != isArchived else {
+            return
+        }
+        var updated = current
+        updated.clientId = clientId
+        updated.name = trimmedName
+        updated.hourlyRateOverride = parsedOverride
+        updated.isArchived = isArchived
+        vm.saveTask(updated)
+    }
+
+    private func createNewIfValid() {
+        guard existing == nil, !didCreateNew, !didCancelNew, !didDelete else { return }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRate = rateOverrideText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clientId.isEmpty, !trimmedName.isEmpty else { return }
+        let parsedOverride: Double?
+        if trimmedRate.isEmpty {
+            parsedOverride = nil
+        } else {
+            guard let rate = AppCurrency.parseRate(trimmedRate) else { return }
+            parsedOverride = rate
+        }
+        didCreateNew = true
+        var task = TaskItem(clientId: clientId, name: trimmedName)
+        task.hourlyRateOverride = parsedOverride
         task.isArchived = isArchived
         vm.saveTask(task)
+    }
+
+    private func handleSubmit() {
+        if existing != nil {
+            flushExistingEdits()
+            isPresented = false
+        } else {
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedName.isEmpty {
+                isPresented = false
+            } else if !clientId.isEmpty && !isRateInvalid {
+                createNewIfValid()
+                isPresented = false
+            }
+        }
+    }
+
+    private func handleEscape() {
+        if existing != nil {
+            flushExistingEdits()
+        } else {
+            didCancelNew = true
+        }
+        isPresented = false
+    }
+
+    private func deleteExisting(_ task: TaskItem) {
+        debounceTask?.cancel()
+        debounceTask = nil
+        didDelete = true
+        vm.softDeleteTask(task)
         isPresented = false
     }
 }

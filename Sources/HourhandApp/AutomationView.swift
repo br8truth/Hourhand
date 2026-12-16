@@ -464,7 +464,11 @@ struct RuleEditorPopover: View {
     @State private var isNameHovered = false
     @State private var isBotHovered = false
     @State private var isWorktreeHovered = false
-    @State private var didSave = false
+    @State private var hasAppeared = false
+    @State private var didDelete = false
+    @State private var didCancelNew = false
+    @State private var didCreateNew = false
+    @State private var debounceTask: Task<Void, Never>? = nil
     @FocusState private var isNameFocused: Bool
     @FocusState private var isBotFocused: Bool
     @FocusState private var isWorktreeFocused: Bool
@@ -511,10 +515,6 @@ struct RuleEditorPopover: View {
         visibleTasks(for: clientId)
     }
 
-    private var isSaveDisabled: Bool {
-        botPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || clientId.isEmpty || taskId.isEmpty
-    }
-
     var body: some View {
         let activeAccent = AppTheme.resolved(from: selectedThemeRaw).accentColor(for: scheme)
         let t = HVTheme(scheme: scheme, accent: activeAccent)
@@ -541,7 +541,7 @@ struct RuleEditorPopover: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isNameFocused)
                 .onHover { isNameHovered = $0 }
                 .onSubmit {
-                    saveIfValid()
+                    handleSubmit()
                 }
 
             Rectangle()
@@ -575,7 +575,7 @@ struct RuleEditorPopover: View {
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isBotHovered)
                         .onHover { isBotHovered = $0 }
                         .onSubmit {
-                            saveIfValid()
+                            handleSubmit()
                         }
                         .gridColumnAlignment(.leading)
                 }
@@ -604,7 +604,7 @@ struct RuleEditorPopover: View {
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isWorktreeHovered)
                         .onHover { isWorktreeHovered = $0 }
                         .onSubmit {
-                            saveIfValid()
+                            handleSubmit()
                         }
                 }
 
@@ -624,6 +624,9 @@ struct RuleEditorPopover: View {
                         let available = visibleTasks(for: newId)
                         if !available.contains(where: { $0.id == taskId }) {
                             taskId = available.first?.id ?? ""
+                        }
+                        if existing != nil && hasAppeared {
+                            flushExistingEdits()
                         }
                     }
                 }
@@ -733,50 +736,71 @@ struct RuleEditorPopover: View {
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
 
-                    Toggle("", isOn: $isEnabled)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .accessibilityLabel("Rule enabled")
-                }
-            }
-
-            Rectangle()
-                .fill(t.hairline)
-                .frame(height: 1 / scale)
-
-            // Footer: Delete (left, editing only), Cancel + Save (right)
-            HStack(spacing: 8) {
-                if let existing {
-                    HVButton(title: "Delete", icon: .trash, style: .danger) {
-                        vm.softDeleteRule(existing)
-                        isPresented = false
+                    HStack(spacing: 8) {
+                        Toggle("", isOn: $isEnabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .accessibilityLabel("Rule enabled")
+                        if let existing {
+                            Spacer()
+                            PopoverDeleteIconButton {
+                                deleteExisting(existing)
+                            }
+                        }
                     }
-                }
-                Spacer()
-                HVButton(title: "Cancel", style: .neutral, shortcut: .cancelAction) {
-                    isPresented = false
-                }
-                HVButton(
-                    title: "Save",
-                    style: .accent,
-                    isDisabled: isSaveDisabled,
-                    shortcut: .defaultAction
-                ) {
-                    saveIfValid()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(.top, 2)
         }
         .padding(16)
         .frame(width: 336)
-        .onExitCommand { isPresented = false }
+        .onExitCommand { handleEscape() }
         .onKeyPress(.escape) {
-            isPresented = false
+            handleEscape()
             return .handled
         }
+        .onChange(of: name) { _, _ in
+            scheduleDebouncedSave()
+        }
+        .onChange(of: botPattern) { _, _ in
+            scheduleDebouncedSave()
+        }
+        .onChange(of: worktreePattern) { _, _ in
+            scheduleDebouncedSave()
+        }
+        .onChange(of: taskId) { _, _ in
+            if existing != nil && hasAppeared {
+                flushExistingEdits()
+            }
+        }
+        .onChange(of: idleGraceSeconds) { _, _ in
+            if existing != nil && hasAppeared {
+                flushExistingEdits()
+            }
+        }
+        .onChange(of: roundingMinutes) { _, _ in
+            if existing != nil && hasAppeared {
+                flushExistingEdits()
+            }
+        }
+        .onChange(of: includeSpawnedWorkers) { _, _ in
+            if existing != nil && hasAppeared {
+                flushExistingEdits()
+            }
+        }
+        .onChange(of: isEnabled) { _, _ in
+            if existing != nil && hasAppeared {
+                flushExistingEdits()
+            }
+        }
         .onAppear {
-            didSave = false
+            debounceTask?.cancel()
+            debounceTask = nil
+            hasAppeared = false
+            didDelete = false
+            didCancelNew = false
+            didCreateNew = false
             if let existing {
                 name = existing.name
                 botPattern = existing.botPattern
@@ -801,31 +825,115 @@ struct RuleEditorPopover: View {
                     isNameFocused = true
                 }
             }
+            hasAppeared = true
+        }
+        .onDisappear {
+            debounceTask?.cancel()
+            debounceTask = nil
+            guard !didDelete else { return }
+            if existing != nil {
+                flushExistingEdits()
+            } else if !didCancelNew && !didCreateNew {
+                createNewIfValid()
+            }
         }
     }
 
-    private func saveIfValid() {
-        guard !didSave else { return }
+    private func scheduleDebouncedSave() {
+        guard existing != nil, hasAppeared, !didDelete else { return }
+        debounceTask?.cancel()
+        debounceTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            flushExistingEdits()
+        }
+    }
+
+    private func flushExistingEdits() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        guard let existing, !didDelete else { return }
         let trimmedBot = botPattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBot.isEmpty, !clientId.isEmpty, !taskId.isEmpty else { return }
-        didSave = true
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        var rule = existing ?? AutomationRule(
-            name: trimmedName.isEmpty ? "Auto · \(trimmedBot)" : trimmedName,
+        let resolvedName = trimmedName.isEmpty ? "Auto · \(trimmedBot)" : trimmedName
+        let trimmedWorktree = worktreePattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        let current = vm.rules.first(where: { $0.id == existing.id }) ?? existing
+        guard current.name != resolvedName
+            || current.botPattern != trimmedBot
+            || current.worktreePattern != trimmedWorktree
+            || current.includeSpawnedWorkers != includeSpawnedWorkers
+            || current.clientId != clientId
+            || current.taskId != taskId
+            || current.idleGraceSeconds != idleGraceSeconds
+            || current.roundingMinutes != roundingMinutes
+            || current.isEnabled != isEnabled else {
+            return
+        }
+        var updated = current
+        updated.name = resolvedName
+        updated.botPattern = trimmedBot
+        updated.worktreePattern = trimmedWorktree
+        updated.includeSpawnedWorkers = includeSpawnedWorkers
+        updated.clientId = clientId
+        updated.taskId = taskId
+        updated.idleGraceSeconds = idleGraceSeconds
+        updated.roundingMinutes = roundingMinutes
+        updated.isEnabled = isEnabled
+        vm.saveRule(updated)
+    }
+
+    private func createNewIfValid() {
+        guard existing == nil, !didCreateNew, !didCancelNew, !didDelete else { return }
+        let trimmedBot = botPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBot.isEmpty, !clientId.isEmpty, !taskId.isEmpty else { return }
+        didCreateNew = true
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmedName.isEmpty ? "Auto · \(trimmedBot)" : trimmedName
+        var rule = AutomationRule(
+            name: resolvedName,
             botPattern: trimmedBot,
             clientId: clientId,
             taskId: taskId
         )
-        rule.name = trimmedName.isEmpty ? "Auto · \(trimmedBot)" : trimmedName
-        rule.botPattern = trimmedBot
         rule.worktreePattern = worktreePattern.trimmingCharacters(in: .whitespacesAndNewlines)
         rule.includeSpawnedWorkers = includeSpawnedWorkers
-        rule.clientId = clientId
-        rule.taskId = taskId
         rule.idleGraceSeconds = idleGraceSeconds
         rule.roundingMinutes = roundingMinutes
         rule.isEnabled = isEnabled
         vm.saveRule(rule)
+    }
+
+    private func handleSubmit() {
+        if existing != nil {
+            flushExistingEdits()
+            isPresented = false
+        } else {
+            let trimmedBot = botPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedBot.isEmpty && trimmedName.isEmpty {
+                isPresented = false
+            } else if !trimmedBot.isEmpty && !clientId.isEmpty && !taskId.isEmpty {
+                createNewIfValid()
+                isPresented = false
+            }
+        }
+    }
+
+    private func handleEscape() {
+        if existing != nil {
+            flushExistingEdits()
+        } else {
+            didCancelNew = true
+        }
+        isPresented = false
+    }
+
+    private func deleteExisting(_ rule: AutomationRule) {
+        debounceTask?.cancel()
+        debounceTask = nil
+        didDelete = true
+        vm.softDeleteRule(rule)
         isPresented = false
     }
 }

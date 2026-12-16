@@ -193,7 +193,7 @@ func printUsage() {
 
     Usage:
       hourhand-cli status [--json]
-      hourhand-cli start --client <name> --task <name> [--auto] [--merge-today] [--source <bot>] [--note <text>] [--rounding <min>]
+      hourhand-cli start --client <name> --task <name> [--auto] [--merge-today] [--source <bot>] [--note <text>] [--rounding <min>] [--start <ISO>]
       hourhand-cli stop [--id <entryId>] [--task <name>] [--source <bot>] [--all] [--trim-idle-seconds <n>] [--note <text>]
       hourhand-cli pause [--id <entryId>]
       hourhand-cli resume [--id <entryId>]
@@ -455,6 +455,14 @@ func run() throws {
         let source = args.string("source")
         let note = args.string("note") ?? args.string("notes") ?? ""
         let roundingOverride = try args.validatedInt("rounding", min: 0)
+        var startDate = Date()
+        if let startStr = args.string("start") {
+            guard let parsedStart = HourhandFormatting.parseISO(startStr) else {
+                throw CLIValidationError(message: "Invalid ISO timestamp '\(startStr)' for --start.")
+            }
+            // Clamp backdated start to never exceed wall-clock now
+            startDate = min(parsedStart, startDate)
+        }
 
         let outcome = try store.startTimer(
             clientId: client.id,
@@ -463,7 +471,8 @@ func run() throws {
             source: source,
             notes: note,
             roundingMinutesOverride: roundingOverride,
-            mergeToday: mergeToday
+            mergeToday: mergeToday,
+            now: startDate
         )
         switch outcome {
         case .started(let entry):
