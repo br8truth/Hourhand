@@ -313,10 +313,34 @@ public final class HourhandStore {
     @discardableResult
     public func saveClient(_ client: Client) throws -> Client {
         let updated: Client = try commitWithLedger { pending in
+            let now = Date()
+            let previousClient = try database.fetchClients(includeDeleted: true).first(where: { $0.id == client.id })
             var c = client
-            c.updatedAt = Date()
+            c.updatedAt = now
             try database.upsertClient(c)
             pending.append(try ledger.makeEvent(type: .upsertClient, entityType: "client", entityId: c.id, entity: c))
+
+            if let oldRounding = previousClient?.roundingMinutes, oldRounding != c.roundingMinutes {
+                // Clear snapshotted per-entry rounding overrides that matched the old client default
+                // so those entries cleanly inherit the new client rounding.
+                let entries = try database.fetchTimeEntries(includeDeleted: false)
+                for var entry in entries where entry.clientId == c.id && entry.roundingMinutesOverride == oldRounding {
+                    entry.roundingMinutesOverride = nil
+                    entry.updatedAt = now
+                    try database.upsertTimeEntry(entry)
+                    pending.append(try ledger.makeEvent(type: .upsertEntry, entityType: "time_entry", entityId: entry.id, entity: entry))
+                }
+
+                // Keep linked automation rules whose rounding matched the old client default in sync.
+                let rules = try database.fetchAutomationRules(includeDeleted: false)
+                for var rule in rules where rule.clientId == c.id && rule.roundingMinutes == oldRounding {
+                    rule.roundingMinutes = c.roundingMinutes
+                    rule.updatedAt = now
+                    try database.upsertAutomationRule(rule)
+                    pending.append(try ledger.makeEvent(type: .upsertRule, entityType: "automation_rule", entityId: rule.id, entity: rule))
+                }
+            }
+
             return c
         }
         notifyMutation()
@@ -418,6 +442,12 @@ public final class HourhandStore {
 
     /// Starts a timer without stopping other concurrently running timers.
     /// Idempotent if an active timer with the same client, task, and source is already running.
+    /// When `isAuto` and `mergeToday` are both `true`, resumes the most recent stopped auto-tracked
+    /// entry for the same `source` and `clientId` from the same local calendar day in-place.
+    /// If the gap since `oldEndTime` is `< continuousGapThresholdSeconds` (default 300s / 5 min),
+    /// the short back-and-forth gap is included as active time (`pausedSeconds` unchanged);
+    /// if the gap is `>= continuousGapThresholdSeconds`, the idle gap is added to `pausedSeconds`
+    /// so zero idle time is billed.
     @discardableResult
     public func startTimer(
         clientId: String,
@@ -426,7 +456,10 @@ public final class HourhandStore {
         source: String? = nil,
         notes: String = "",
         roundingMinutesOverride: Int? = nil,
-        now: Date = Date()
+        mergeToday: Bool = false,
+        continuousGapThresholdSeconds: TimeInterval = 300,
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) throws -> TimerStartOutcome {
         var didMutate = false
         let outcome: TimerStartOutcome = try commitWithLedger { pending in
@@ -447,6 +480,37 @@ public final class HourhandStore {
                 for prev in activeTimers where prev.isAutoTracked && (prev.source ?? "").caseInsensitiveCompare(normalizedSource) == .orderedSame {
                     _ = try stopActiveEntryUnlocked(prev, endTime: now, now: now, pendingEvents: &pending)
                     didMutate = true
+                }
+
+                // Same-day session merge for auto-tracked timers (Hands-Off Rule: NEVER match or touch manual entries)
+                if mergeToday && normalizedSource.caseInsensitiveCompare("manual") != .orderedSame {
+                    let allEntries = try database.fetchTimeEntries(includeDeleted: false)
+                    let candidates = allEntries.filter { entry in
+                        entry.isAutoTracked &&
+                        entry.deletedAt == nil &&
+                        entry.endTime != nil &&
+                        entry.clientId == clientId &&
+                        (entry.source ?? "").caseInsensitiveCompare(normalizedSource) == .orderedSame &&
+                        (entry.source ?? "").caseInsensitiveCompare("manual") != .orderedSame &&
+                        calendar.isDate(entry.startTime, inSameDayAs: now)
+                    }
+                    if let latestSameDay = candidates.max(by: { lhs, rhs in
+                        let lhsEnd = lhs.endTime ?? lhs.startTime
+                        let rhsEnd = rhs.endTime ?? rhs.startTime
+                        if lhsEnd != rhsEnd { return lhsEnd < rhsEnd }
+                        return lhs.updatedAt < rhs.updatedAt
+                    }) {
+                        let resumed = try resumeStoppedEntryUnlocked(
+                            latestSameDay,
+                            now: now,
+                            preserveAutoTracked: true,
+                            continuousGapThresholdSeconds: continuousGapThresholdSeconds,
+                            fallbackNotes: notes,
+                            pendingEvents: &pending
+                        )
+                        didMutate = true
+                        return .started(resumed)
+                    }
                 }
             } else {
                 // Manual timer: if an active manual timer for the exact same task is already running -> idempotent no-op
@@ -700,6 +764,46 @@ public final class HourhandStore {
         return result
     }
 
+    private func resumeStoppedEntryUnlocked(
+        _ stoppedEntry: TimeEntry,
+        now: Date,
+        preserveAutoTracked: Bool,
+        continuousGapThresholdSeconds: TimeInterval = 0,
+        fallbackNotes: String? = nil,
+        pendingEvents: inout [LedgerEvent]
+    ) throws -> TimeEntry {
+        guard let oldEndTime = stoppedEntry.endTime else {
+            throw StoreError.entryNotStopped(stoppedEntry.id)
+        }
+        var entry = stoppedEntry
+        if preserveAutoTracked {
+            let gap = max(0, now.timeIntervalSince(oldEndTime))
+            if gap >= max(0, continuousGapThresholdSeconds) {
+                entry.pausedSeconds += gap
+            }
+        } else {
+            let idleGap = Double(max(0, Int(now.timeIntervalSince(oldEndTime))))
+            entry.pausedSeconds += idleGap
+        }
+        entry.endTime = nil
+        entry.pausedAt = nil
+        if !preserveAutoTracked && entry.isAutoTracked {
+            entry.isAutoTracked = false
+            entry.source = "manual"
+        }
+        if let fallbackNotes {
+            let existingTrimmed = entry.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackTrimmed = fallbackNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+            if existingTrimmed.isEmpty && !fallbackTrimmed.isEmpty {
+                entry.notes = fallbackTrimmed
+            }
+        }
+        entry.updatedAt = now
+        try database.upsertTimeEntry(entry)
+        pendingEvents.append(try ledger.makeEvent(type: .upsertEntry, entityType: "time_entry", entityId: entry.id, entity: entry))
+        return entry
+    }
+
     /// Resumes a stopped time entry in-place ONLY if it was started on the same calendar day as `now`.
     /// Clears `endTime`, adds the idle gap (`now - oldEndTime`) to `pausedSeconds` so previously tracked
     /// working time is preserved without billing the idle gap, converts auto-tracked entries to manual
@@ -707,10 +811,10 @@ public final class HourhandStore {
     @discardableResult
     public func resumeStoppedEntry(id: String, now: Date = Date(), calendar: Calendar = .current) throws -> TimeEntry {
         let resumed: TimeEntry = try commitWithLedger { pending in
-            guard var entry = try database.fetchTimeEntry(id: id, includeDeleted: false) else {
+            guard let entry = try database.fetchTimeEntry(id: id, includeDeleted: false) else {
                 throw StoreError.entryNotFound(id)
             }
-            guard let oldEndTime = entry.endTime else {
+            guard entry.endTime != nil else {
                 throw StoreError.entryNotStopped(id)
             }
             guard calendar.isDate(entry.startTime, inSameDayAs: now) else {
@@ -720,18 +824,12 @@ public final class HourhandStore {
             if activeTimers.contains(where: { !$0.isAutoTracked && $0.clientId == entry.clientId && $0.taskId == entry.taskId }) {
                 throw StoreError.duplicateActiveTimer("client=\(entry.clientId), task=\(entry.taskId)")
             }
-            let idleGap = Double(max(0, Int(now.timeIntervalSince(oldEndTime))))
-            entry.pausedSeconds += idleGap
-            entry.endTime = nil
-            entry.pausedAt = nil
-            if entry.isAutoTracked {
-                entry.isAutoTracked = false
-                entry.source = "manual"
-            }
-            entry.updatedAt = now
-            try database.upsertTimeEntry(entry)
-            pending.append(try ledger.makeEvent(type: .upsertEntry, entityType: "time_entry", entityId: entry.id, entity: entry))
-            return entry
+            return try resumeStoppedEntryUnlocked(
+                entry,
+                now: now,
+                preserveAutoTracked: false,
+                pendingEvents: &pending
+            )
         }
         notifyMutation()
         return resumed

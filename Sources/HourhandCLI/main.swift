@@ -8,7 +8,7 @@ struct CLIValidationError: Error, LocalizedError {
 
 struct CLIArgs {
     private static let knownBoolFlags: Set<String> = [
-        "json", "auto", "all", "no-rates", "no-notes", "no-rounding",
+        "json", "auto", "merge-today", "all", "no-rates", "no-notes", "no-rounding",
         "total-row", "backup-now", "help",
     ]
     private static let knownValueFlags: Set<String> = [
@@ -193,7 +193,7 @@ func printUsage() {
 
     Usage:
       hourhand-cli status [--json]
-      hourhand-cli start --client <name> --task <name> [--auto] [--source <bot>] [--note <text>] [--rounding <min>]
+      hourhand-cli start --client <name> --task <name> [--auto] [--merge-today] [--source <bot>] [--note <text>] [--rounding <min>]
       hourhand-cli stop [--id <entryId>] [--task <name>] [--source <bot>] [--all] [--trim-idle-seconds <n>] [--note <text>]
       hourhand-cli pause [--id <entryId>]
       hourhand-cli resume [--id <entryId>]
@@ -283,6 +283,7 @@ struct RuleOutput: Codable {
     let taskName: String
     let idleGraceSeconds: Int
     let roundingMinutes: Int
+    let clientRoundingMinutes: Int
     let isEnabled: Bool
 }
 
@@ -450,6 +451,7 @@ func run() throws {
             exit(1)
         }
         let isAuto = args.has("auto")
+        let mergeToday = args.has("merge-today")
         let source = args.string("source")
         let note = args.string("note") ?? args.string("notes") ?? ""
         let roundingOverride = try args.validatedInt("rounding", min: 0)
@@ -460,7 +462,8 @@ func run() throws {
             isAuto: isAuto,
             source: source,
             notes: note,
-            roundingMinutesOverride: roundingOverride
+            roundingMinutesOverride: roundingOverride,
+            mergeToday: mergeToday
         )
         switch outcome {
         case .started(let entry):
@@ -639,7 +642,7 @@ func run() throws {
                     clientId: client.id,
                     taskId: task.id,
                     idleGraceSeconds: r.idleGraceSeconds ?? 45,
-                    roundingMinutes: r.roundingMinutes ?? 15,
+                    roundingMinutes: r.roundingMinutes ?? client.roundingMinutes,
                     isEnabled: r.isEnabled ?? true
                 )
                 if !ruleExisted { rulesCreated += 1 }
@@ -656,7 +659,7 @@ func run() throws {
             }
             let includeWorkers = (args.string("include-workers") ?? "true").lowercased() != "false"
             let idleGrace = try args.validatedInt("idle-grace", min: 0) ?? 45
-            let rounding = try args.validatedInt("rounding", min: 0) ?? 15
+            let rounding = try args.validatedInt("rounding", min: 0) ?? client.roundingMinutes
             let rule = try store.ensureAutomationRule(
                 name: args.string("rule-name") ?? "Auto · \(botPattern)",
                 botPattern: botPattern,
@@ -713,6 +716,7 @@ func run() throws {
                 taskName: t.name,
                 idleGraceSeconds: r.idleGraceSeconds,
                 roundingMinutes: r.roundingMinutes,
+                clientRoundingMinutes: c.roundingMinutes,
                 isEnabled: r.isEnabled
             )
         }

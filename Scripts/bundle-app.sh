@@ -116,19 +116,11 @@ if [ -d "/usr/local/bin" ] && [ -w "/usr/local/bin" ]; then
     echo "    Symlinked /usr/local/bin/hourhand-cli -> $CLI_DEST"
 fi
 
-echo "==> Hardening $APP_SUPPORT permissions and installing Orca auto-tracker LaunchAgent..."
+echo "==> Hardening $APP_SUPPORT permissions..."
 UID_NUM="$(id -u)"
-# Stop running LaunchAgent BEFORE replacing watcher script or plist
-launchctl bootout "gui/$UID_NUM/com.hourhand.orca-watcher" 2>/dev/null || true
 
 mkdir -p -m 700 "$APP_SUPPORT"
 chmod 700 "$APP_SUPPORT"
-mkdir -p "$LAUNCH_AGENTS"
-
-WATCHER_STAGING="$APP_SUPPORT/.orca-watcher.py.staging.$$"
-cp "$REPO_ROOT/Scripts/orca-watcher.py" "$WATCHER_STAGING"
-chmod 700 "$WATCHER_STAGING"
-mv -f "$WATCHER_STAGING" "$APP_SUPPORT/orca-watcher.py"
 
 # Enforce 0600 permissions on sensitive database, ledger, and watcher files
 for f in \
@@ -155,8 +147,23 @@ if [ -d "$APP_SUPPORT/Backups" ] && [ ! -L "$APP_SUPPORT/Backups" ]; then
     find "$APP_SUPPORT/Backups" -maxdepth 1 -type f -exec chmod 600 {} +
 fi
 
-# Generate LaunchAgent plist safely using plistlib (no unescaped XML interpolation)
-/usr/bin/python3 - "$PLIST_PATH" "$APP_SUPPORT" "$HOME" << 'PYEOF'
+ORCA_WATCHER_INSTALLED=0
+if [ "${HOURHAND_INSTALL_ORCA_WATCHER:-0}" = "1" ] \
+    || command -v orca >/dev/null 2>&1 \
+    || [ -x "/Applications/Orca.app/Contents/Resources/bin/orca" ]; then
+    echo "==> Orca detected; installing optional Orca auto-tracker LaunchAgent..."
+    # Stop running LaunchAgent BEFORE replacing watcher script or plist
+    launchctl bootout "gui/$UID_NUM/com.hourhand.orca-watcher" 2>/dev/null || true
+
+    mkdir -p "$LAUNCH_AGENTS"
+
+    WATCHER_STAGING="$APP_SUPPORT/.orca-watcher.py.staging.$$"
+    cp "$REPO_ROOT/Scripts/orca-watcher.py" "$WATCHER_STAGING"
+    chmod 700 "$WATCHER_STAGING"
+    mv -f "$WATCHER_STAGING" "$APP_SUPPORT/orca-watcher.py"
+
+    # Generate LaunchAgent plist safely using plistlib (no unescaped XML interpolation)
+    /usr/bin/python3 - "$PLIST_PATH" "$APP_SUPPORT" "$HOME" << 'PYEOF'
 import os
 import plistlib
 import sys
@@ -211,10 +218,22 @@ except Exception:
     raise
 PYEOF
 
-plutil -lint "$PLIST_PATH" >/dev/null
-launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH"
+    plutil -lint "$PLIST_PATH" >/dev/null
+    if launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH" 2>/dev/null; then
+        ORCA_WATCHER_INSTALLED=1
+    else
+        echo "    Warning: LaunchAgent installed at $PLIST_PATH (could not bootstrap in current session; will load on next login)."
+        ORCA_WATCHER_INSTALLED=1
+    fi
+else
+    echo "==> Orca not detected; skipping optional Orca auto-tracker LaunchAgent."
+fi
 
 echo "==> Done! Installed:"
 echo "    App:         $APP_DEST"
 echo "    CLI:         $CLI_DEST"
-echo "    LaunchAgent: $PLIST_PATH"
+if [ "$ORCA_WATCHER_INSTALLED" = "1" ]; then
+    echo "    LaunchAgent: $PLIST_PATH"
+else
+    echo "    LaunchAgent: skipped (optional — Orca not installed)"
+fi

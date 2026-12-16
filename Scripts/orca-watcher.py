@@ -396,17 +396,17 @@ MAX_SESSION_SNIPPETS = 40
 MAX_SUMMARY_LENGTH = 90
 SESSION_START_GRACE_SECONDS = 5.0
 
-_SNIPPET_PRIORITY = {
-    "pr_title": 5,
-    "issue_title": 5,
-    "task_title": 4,
-    "chat_title": 4,
-    "worktree_title": 4,
-    "last_said": 3,
-    "assistant_message": 3,
-    "text": 3,
-    "last_asked": 2,
-    "branch": 1,
+_SNIPPET_KIND_WEIGHT = {
+    "pr_title": 1.5,
+    "issue_title": 1.5,
+    "task_title": 1.25,
+    "chat_title": 1.25,
+    "worktree_title": 1.25,
+    "last_said": 1.0,
+    "assistant_message": 1.0,
+    "text": 1.0,
+    "last_asked": 1.0,
+    "branch": 0.75,
 }
 
 _GENERIC_TITLES = {
@@ -420,62 +420,6 @@ _GENERIC_BRANCHES = {
     "head", "default",
 }
 
-_GENERIC_BOT_TOKENS = {
-    "bot", "agent", "auto", "watcher", "worker", "orca",
-}
-
-_STOPWORDS = {
-    "a", "an", "the", "and", "or", "for", "of", "to", "in", "on", "at",
-    "by", "with", "from", "as", "is", "are", "was", "were", "be", "been",
-    "being", "it", "its", "this", "that", "these", "those", "into", "onto",
-    "up", "out", "about", "over", "after", "before", "my", "our", "your",
-    "their", "just", "now", "all", "only", "also",
-}
-
-_TRAILING_DANGLING_WORDS = {
-    "and", "&", "or", "for", "of", "to", "in", "on", "at", "by", "with",
-    "from", "the", "a", "an", "into", "via", "about", "as",
-}
-
-_PAST_TO_IMPERATIVE = {
-    "fixed": "fix", "fixing": "fix",
-    "added": "add", "adding": "add",
-    "implemented": "implement", "implementing": "implement",
-    "updated": "update", "updating": "update",
-    "created": "create", "creating": "create",
-    "built": "build", "building": "build",
-    "resolved": "resolve", "resolving": "resolve",
-    "refactored": "refactor", "refactoring": "refactor",
-    "improved": "improve", "improving": "improve",
-    "removed": "remove", "removing": "remove",
-    "deleted": "delete", "deleting": "delete",
-    "cleaned": "clean", "cleaning": "clean",
-    "configured": "configure", "configuring": "configure",
-    "integrated": "integrate", "integrating": "integrate",
-    "migrated": "migrate", "migrating": "migrate",
-    "optimized": "optimize", "optimizing": "optimize",
-    "polished": "polish", "polishing": "polish",
-    "redesigned": "redesign", "redesigning": "redesign",
-    "wired": "wire", "wiring": "wire",
-    "enabled": "enable", "enabling": "enable",
-    "disabled": "disable", "disabling": "disable",
-    "styled": "style", "styling": "style",
-    "repaired": "repair", "repairing": "repair",
-    "debugged": "debug", "debugging": "debug",
-    "hardened": "harden", "hardening": "harden",
-    "deployed": "deploy", "deploying": "deploy",
-    "developed": "develop", "developing": "develop",
-    "tested": "test", "testing": "test",
-    "verified": "verify", "verifying": "verify",
-    "supported": "support", "supporting": "support",
-}
-
-_ACTION_VERBS = set(_PAST_TO_IMPERATIVE.values()) | {
-    "merge", "move", "rename", "extract", "split", "simplify", "convert",
-    "replace", "restore", "prevent", "handle", "validate", "format",
-    "export", "import", "sync", "track", "summarize", "design", "setup",
-}
-
 _NON_WORK_PHRASES = {
     "yes", "no", "ok", "okay", "sure", "yep", "yeah", "nope", "done",
     "all set", "completed", "finished", "sounds good", "looks good",
@@ -487,22 +431,6 @@ _NON_WORK_PHRASES = {
     "will do", "got it", "understood", "makes sense", "perfect", "great",
     "awesome", "nice", "cool", "hi", "hello", "hey",
 }
-
-_LEADING_FILLER_PATTERNS = [
-    re.compile(r"^(?:sure|certainly|of course|absolutely|got it|great|awesome|perfect|nice|done|all set|no problem|happy to help|hey|hi|hello|thanks|thank you|please|yeah|yep|ok|okay|alright|right)[!,.:;\-\s]+", re.I),
-    re.compile(r"^(?:owner request(?:\s+on\s+top\s+of\s+latest\s+main)?|user request|task|summary|changes|what i did|completed|work done|update|note|pr\s*#?\d+|issue\s*#?\d+)\s*[:\-–—]\s*", re.I),
-    re.compile(r"^(?:can you|could you|would you|will you|please|let['’]?s|we need to|i need you to|i want you to|go ahead and|make sure to|help me)\s+", re.I),
-    re.compile(r"^(?:i(?:'ve| have)?\s+(?:just\s+)?(?:completed|finished|wrapped up|taken care of|gone ahead and|went ahead and))\s+", re.I),
-    re.compile(r"^(?:i(?:'ve| have| will|'ll|'m going to| just| also| went ahead and))\s+", re.I),
-    re.compile(r"^(?:we(?:'ve| have| will|'ll| just))\s+", re.I),
-    re.compile(r"^(?:here(?:'s| is)\s+(?:a\s+)?(?:summary\s+of\s+)?(?:what\s+(?:i|we)\s+did\s*[:\-]?\s*)?)", re.I),
-    re.compile(r"^(?:this\s+(?:pr|commit|change|update|patch)\s+(?:will\s+)?)", re.I),
-    re.compile(r"^(?:the\s+update\s+is\s+now\s+on\s+main[.:;\-\s]*)", re.I),
-]
-
-_TRAILING_NOISE_PATTERNS = [
-    re.compile(r"\s*[,;.\-–—]?\s*(?:let me know if.*|please review.*|no pull request.*|all tests pass.*|verified with.*|see\s+#?\d*)$", re.I),
-]
 
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
@@ -518,7 +446,108 @@ _FILE_PATH_RE = re.compile(
     re.I,
 )
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
-_SUMMARY_MARKER_RE = re.compile(r"(?:what i did|summary|changes made|completed)\s*:\s*(.+)", re.I)
+
+# High-level, client-friendly work categories for deterministic invoice descriptions.
+# Each entry defines:
+#   - id: stable category key
+#   - label: single-topic display label
+#   - short_label: concise label used when combining two topics with " & "
+#   - keywords: list of (compiled_regex, weight) tuples
+_WORK_TOPICS = [
+    {
+        "id": "auth",
+        "label": "Authentication & OAuth",
+        "short_label": "Authentication",
+        "keywords": [
+            (re.compile(r"\boauth(?:\s*2(?:\.0)?)?\b", re.I), 3.0),
+            (re.compile(r"\bmachine[\s-]+to[\s-]+machine\b", re.I), 3.0),
+            (re.compile(r"\b(?:sso|jwt|oidc|saml|m2m)\b", re.I), 3.0),
+            (re.compile(r"\b(?:auth|authentication|authorization|credentials?)\b", re.I), 2.5),
+            (re.compile(r"\b(?:log[\s-]?in|sign[\s-]?in|signin|token|tokens|api[\s-]+key|permissions?|rbac)\b", re.I), 2.0),
+        ],
+    },
+    {
+        "id": "erp",
+        "label": "ERP & API Integration",
+        "short_label": "ERP Integration",
+        "keywords": [
+            (re.compile(r"\b(?:erp|webhooks?|integrations?)\b", re.I), 3.0),
+            (re.compile(r"\b(?:sync|syncing|api|endpoints?|graphql)\b", re.I), 1.5),
+        ],
+    },
+    {
+        "id": "quote",
+        "label": "Quote Builder & Line Items",
+        "short_label": "Quote Builder",
+        "keywords": [
+            (re.compile(r"\bline[\s-]+items?\b", re.I), 3.0),
+            (re.compile(r"\b(?:quotes?|pricing|subtotal|discounts?|margins?|skus?)\b", re.I), 2.5),
+            (re.compile(r"\b(?:tax|taxes|cart|products?|catalog|currency|billing)\b", re.I), 2.0),
+        ],
+    },
+    {
+        "id": "customer",
+        "label": "Customer & Account Lookup",
+        "short_label": "Customer Lookup",
+        "keywords": [
+            (re.compile(r"\bcrm\b", re.I), 3.0),
+            (re.compile(r"\b(?:customers?|accounts?|contacts?|companies|company)\b", re.I), 2.5),
+            (re.compile(r"\b(?:client[\s-]+lookup|account[\s-]+lookup|customer[\s-]+selector)\b", re.I), 3.0),
+        ],
+    },
+    {
+        "id": "pdf",
+        "label": "PDF & Document Export",
+        "short_label": "PDF Export",
+        "keywords": [
+            (re.compile(r"\bpdf\b", re.I), 3.0),
+            (re.compile(r"\b(?:exports?|exporting|invoices?|templates?|documents?)\b", re.I), 2.5),
+            (re.compile(r"\b(?:print|printing|csv|reports?)\b", re.I), 2.0),
+        ],
+    },
+    {
+        "id": "ui",
+        "label": "UI & Layout Polish",
+        "short_label": "UI Polish",
+        "keywords": [
+            (re.compile(r"\b(?:css|layout|styling|responsive)\b", re.I), 3.0),
+            (re.compile(r"\b(?:ui|ux|modals?|popovers?|dialogs?|buttons?|components?|sidebar|toolbar|theme|typography)\b", re.I), 2.5),
+            (re.compile(r"\b(?:style|styles|design|icons?|frontend)\b", re.I), 1.5),
+        ],
+    },
+    {
+        "id": "bugs",
+        "label": "Bug Fixes & Testing",
+        "short_label": "Bug Fixes",
+        "keywords": [
+            (re.compile(r"\b(?:bugfix|hotfix|bugs?|crash|crashes|regression|unit[\s-]+tests?)\b", re.I), 2.5),
+            (re.compile(r"\b(?:debug|debugging|qa|errors?|tests?|testing|verify|verification)\b", re.I), 1.5),
+            (re.compile(r"\b(?:fix|fixed|fixing|fixes)\b", re.I), 1.0),
+        ],
+    },
+    {
+        "id": "deploy",
+        "label": "Deployment & Configuration",
+        "short_label": "Deployment",
+        "keywords": [
+            (re.compile(r"\b(?:deploy|deployment|docker|launchagent|codesign)\b", re.I), 3.0),
+            (re.compile(r"\b(?:ci|cd|pipeline|config|configuration|env|environment|server|release|bundle)\b", re.I), 2.0),
+            (re.compile(r"\b(?:build|launch|packaging)\b", re.I), 1.5),
+        ],
+    },
+    {
+        "id": "planning",
+        "label": "Planning & Architecture",
+        "short_label": "Planning",
+        "keywords": [
+            (re.compile(r"\b(?:design[\s-]+doc|architecture|architect|roadmap|rfc|specification)\b", re.I), 3.0),
+            (re.compile(r"\b(?:plan|planning|spec|research|audit|proposal|refactor|refactoring|migration|schema)\b", re.I), 2.0),
+            (re.compile(r"\b(?:review)\b", re.I), 1.0),
+        ],
+    },
+]
+
+_MIN_TOPIC_SCORE = 2.0
 
 
 def parse_iso_timestamp(raw) -> float:
@@ -531,136 +560,20 @@ def parse_iso_timestamp(raw) -> float:
         return None
 
 
-def _derive_project_prefix(rule_task_name: str, bot_name: str) -> str:
-    raw_bot = (bot_name or "").strip()
-    if not raw_bot:
-        return ""
-    tokens = [t for t in re.findall(r"[A-Za-z0-9]+", raw_bot) if t.lower() not in _GENERIC_BOT_TOKENS]
-    if not tokens:
-        return ""
-
-    task_text = rule_task_name or ""
-    for tok in tokens:
-        if len(tok) >= 3:
-            m = re.search(rf"\b({re.escape(tok)})\b", task_text, re.I)
-            if m:
-                matched = m.group(1)
-                if matched.isupper() and len(matched) > 3:
-                    return matched.capitalize()
-                return matched
-
-    if len(tokens) >= 2 and len(tokens[0]) <= 3 and tokens[0].isupper():
-        tokens = tokens[1:]
-
-    formatted = []
-    for tok in tokens[:2]:
-        if tok.isupper() and len(tok) <= 3:
-            formatted.append(tok)
-        elif tok.isupper() or tok.islower():
-            formatted.append(tok.capitalize())
-        else:
-            formatted.append(tok)
-    return " ".join(formatted)
-
-
-def _strip_inline_code(match: re.Match) -> str:
+def _strip_inline_code_for_classification(match: re.Match) -> str:
     inner = match.group(1).strip()
     if not inner:
-        return ""
+        return " "
     if "/" in inner or inner.startswith("--") or re.search(r"\.(?:tsx?|jsx?|py|swift|json|md|css|html|sql|sh)$", inner, re.I):
-        return ""
-    if len(inner) > 40 or " " in inner:
-        return ""
+        return " "
     return inner
 
 
-def _clean_branch_name(raw: str) -> str:
-    branch = (raw or "").strip()
-    for prefix in ("refs/heads/", "refs/remotes/origin/", "origin/"):
-        if branch.startswith(prefix):
-            branch = branch[len(prefix):]
-    if not branch or branch.lower() in _GENERIC_BRANCHES:
-        return ""
-
-    lead_verb = ""
-    if "/" in branch:
-        head, rest = branch.split("/", 1)
-        head_l = head.lower()
-        if head_l in ("fix", "bugfix", "hotfix"):
-            lead_verb = "Fix "
-            branch = rest
-        elif head_l in ("feat", "feature", "chore", "refactor", "docs", "test", "ci", "wip", "codex", "claude", "bot", "work"):
-            branch = rest
-
-    branch = re.sub(r"[-_]+", " ", branch)
-    branch = re.sub(r"\b[0-9a-f]{7,40}\b", "", branch)
-    branch = re.sub(r"\s+", " ", branch).strip()
-    if not branch or branch.lower() in _GENERIC_BRANCHES:
-        return ""
-    if lead_verb and not branch.lower().startswith("fix "):
-        branch = lead_verb + branch
-    return branch
-
-
-def _normalize_leading_verb(text: str) -> str:
-    parts = text.split(None, 2)
-    if not parts:
-        return text
-    first_l = parts[0].lower()
-    if first_l in _PAST_TO_IMPERATIVE:
-        imp = _PAST_TO_IMPERATIVE[first_l]
-        if len(parts) == 1:
-            return imp
-        if len(parts) >= 2 and parts[1].lower() == "the" and len(parts) == 3:
-            return f"{imp} {parts[2]}"
-        return f"{imp} " + " ".join(parts[1:])
-    return text
-
-
-def _capitalize_phrase(text: str) -> str:
-    if not text:
-        return ""
-    return text[0].upper() + text[1:]
-
-
-def _lowercase_start_for_join(text: str) -> str:
-    if not text:
-        return ""
-    first_word = text.split(None, 1)[0]
-    if first_word.isupper() and len(first_word) >= 2:
-        return text
-    return text[0].lower() + text[1:]
-
-
-def _is_meaningful_phrase(text: str, bot_name: str = "", prefix: str = "") -> bool:
-    if not text:
-        return False
-    low = text.lower().strip()
-    if len(low) < 8:
-        return False
-    if low in _GENERIC_TITLES or low in _NON_WORK_PHRASES:
-        return False
-    if bot_name and low == bot_name.strip().lower():
-        return False
-    if prefix and low == prefix.strip().lower():
-        return False
-    if low.startswith("{") or low.startswith("[") or "traceback" in low:
-        return False
-    words = re.findall(r"[A-Za-z0-9]+", low)
-    if len(words) < 2:
-        return False
-    alpha_words = [w for w in words if any(c.isalpha() for c in w) and len(w) >= 3 and w not in _STOPWORDS]
-    if not alpha_words:
-        return False
-    # Reject generic meta-phrases about git/control without concrete work nouns
-    if re.match(r"^(?:just\s+)?(?:put|push|merge|commit)\s+(?:it|this|that)\s+(?:in|to|into)\s+(?:main|master)\b", low):
-        return False
-    if re.match(r"^moved?\s+main\s+forward\b", low):
-        return False
-    return True
-
-
-def _clean_snippet_text(raw: str, kind: str = "text", bot_name: str = "", prefix: str = "") -> str:
+def _normalize_snippet_for_topics(raw: str, kind: str = "text") -> str:
+    """
+    Sanitize a raw activity snippet solely for keyword-based topic classification.
+    The returned text is NEVER copied into the final time entry description.
+    """
     if not isinstance(raw, str):
         return ""
     text = raw.strip()
@@ -668,12 +581,23 @@ def _clean_snippet_text(raw: str, kind: str = "text", bot_name: str = "", prefix
         return ""
 
     if kind == "branch":
-        cleaned = _clean_branch_name(text)
-        return _capitalize_phrase(cleaned) if _is_meaningful_phrase(cleaned, bot_name, prefix) else ""
+        branch = text
+        for prefix in ("refs/heads/", "refs/remotes/origin/", "origin/"):
+            if branch.startswith(prefix):
+                branch = branch[len(prefix):]
+        if not branch or branch.lower() in _GENERIC_BRANCHES:
+            return ""
+        branch = re.sub(r"[/\-_]+", " ", branch)
+        branch = re.sub(r"\b[0-9a-f]{7,40}\b", " ", branch)
+        return re.sub(r"\s+", " ", branch).strip()
 
     if "=== TASK ===" in text:
         text = text.split("=== TASK ===", 1)[1].strip()
     elif text.startswith("You are working inside Orca"):
+        return ""
+
+    low = text.lower().strip(" \t\r\n.,!?:;-–—\"'()")
+    if low in _GENERIC_TITLES or low in _NON_WORK_PHRASES:
         return ""
 
     text = _CODE_BLOCK_RE.sub(" ", text)
@@ -681,196 +605,174 @@ def _clean_snippet_text(raw: str, kind: str = "text", bot_name: str = "", prefix
     text = _URL_RE.sub(" ", text)
     text = _ORCA_ID_RE.sub(" ", text)
     text = _COMMIT_HASH_RE.sub(" ", text)
-    text = _INLINE_CODE_RE.sub(_strip_inline_code, text)
+    text = _INLINE_CODE_RE.sub(_strip_inline_code_for_classification, text)
     text = _FILE_PATH_RE.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
-    # Strip markdown emphasis/headings/blockquotes
-    text = re.sub(r"[*_~`]+", "", text)
-    text = re.sub(r"(?m)^\s*#{1,6}\s*", "", text)
-    text = re.sub(r"(?m)^\s*>\s*", "", text)
-    text = re.sub(r"(?m)^\s*(?:[-•*]|\d+[.)])\s+", "", text)
 
-    # Prefer explicit "What I did:" / "Summary:" section if present
-    m_summary = _SUMMARY_MARKER_RE.search(text)
-    if m_summary:
-        text = m_summary.group(1).strip()
+def local_day_key(ts: float = None) -> str:
+    """Return local calendar day string YYYY-MM-DD matching Swift Calendar.current."""
+    if ts is None:
+        return datetime.now().astimezone().strftime("%Y-%m-%d")
+    return datetime.fromtimestamp(float(ts)).astimezone().strftime("%Y-%m-%d")
 
-    # Split into candidate sentences/lines and pick the first meaningful work clause
-    raw_clauses = []
-    for line in re.split(r"[\r\n]+", text):
-        line = line.strip()
-        if not line:
+
+def daily_topic_state_key(rule_id: str, day_key: str) -> str:
+    return f"{rule_id}:{day_key}"
+
+
+def extract_topic_scores(snippets) -> dict:
+    """
+    Classify raw snippets into bounded per-topic keyword scores:
+    {topic_id: {str(keyword_idx): max_weight}}.
+    NEVER retains raw conversational text.
+    """
+    scores = {}
+    if not snippets:
+        return scores
+    for item in snippets:
+        if isinstance(item, str):
+            kind, raw_text = "text", item
+        elif isinstance(item, dict):
+            kind = str(item.get("kind") or "text").strip().lower()
+            raw_text = item.get("text") or item.get("title") or ""
+        else:
             continue
-        for sent in re.split(r"(?<=[.!?])\s+", line):
-            sent = sent.strip()
-            if sent:
-                raw_clauses.append(sent)
 
-    for clause in raw_clauses:
-        cand = clause
-        # Iteratively strip conversational filler / meta prefixes
-        for _ in range(5):
-            prev = cand
-            for pat in _LEADING_FILLER_PATTERNS:
-                cand = pat.sub("", cand).strip()
-            if cand == prev:
-                break
+        cleaned = _normalize_snippet_for_topics(raw_text, kind=kind)
+        if not cleaned:
+            continue
 
-        for pat in _TRAILING_NOISE_PATTERNS:
-            cand = pat.sub("", cand).strip()
-
-        cand = re.sub(r"\s+", " ", cand).strip(" \t\r\n.,!?:;-–—\"'()")
-        cand = _normalize_leading_verb(cand)
-        cand = re.sub(r"\s+", " ", cand).strip(" \t\r\n.,!?:;-–—\"'()")
-        cand_words = cand.split()
-        while len(cand_words) > 2 and cand_words[-1].lower().strip(",;:-–—") in _TRAILING_DANGLING_WORDS:
-            cand_words.pop()
-        cand = " ".join(cand_words).strip(" \t\r\n.,!?:;-–—\"'()")
-
-        # Strip redundant leading project prefix from clause (re-applied cleanly later)
-        if prefix:
-            cand = re.sub(rf"^{re.escape(prefix)}\s*[:\-–—]\s*", "", cand, flags=re.I).strip()
-
-        if _is_meaningful_phrase(cand, bot_name=bot_name, prefix=prefix):
-            return _capitalize_phrase(cand)
-
-    return ""
+        kind_weight = _SNIPPET_KIND_WEIGHT.get(kind, 1.0)
+        for topic in _WORK_TOPICS:
+            tid = topic["id"]
+            for idx, (pattern, kw_weight) in enumerate(topic["keywords"]):
+                if pattern.search(cleaned):
+                    pts = kw_weight * kind_weight
+                    kw_map = scores.setdefault(tid, {})
+                    idx_key = str(idx)
+                    if pts > kw_map.get(idx_key, 0.0):
+                        kw_map[idx_key] = pts
+    return scores
 
 
-def _content_words(text: str) -> set:
-    return {
-        w for w in re.findall(r"[a-z0-9]+", text.lower())
-        if len(w) >= 2 and w not in _STOPWORDS
-    }
+def merge_topic_scores(existing: dict, incoming: dict) -> dict:
+    """Merge two per-topic keyword score maps, keeping the max score per (topic, keyword)."""
+    merged = {}
+    for src in (existing, incoming):
+        if not isinstance(src, dict):
+            continue
+        for tid, kw_map in src.items():
+            if not isinstance(tid, str) or not isinstance(kw_map, dict):
+                continue
+            dest = merged.setdefault(tid, {})
+            for idx_key, pts in kw_map.items():
+                try:
+                    val = float(pts)
+                except (TypeError, ValueError):
+                    continue
+                k = str(idx_key)
+                if val > dest.get(k, 0.0):
+                    dest[k] = val
+    return merged
 
 
-def _jaccard_similarity(a: set, b: set) -> float:
-    if not a or not b:
-        return 0.0
-    inter = len(a & b)
-    union = len(a | b)
-    return inter / union if union else 0.0
+def prune_daily_topics(state: dict, today_key: str, keep_keys: set = None):
+    """Remove daily topic buckets from previous calendar days so midnight resets cleanly."""
+    daily = state.get("dailyTopics")
+    if not isinstance(daily, dict):
+        state["dailyTopics"] = {}
+        return
+    keep = keep_keys or set()
+    for key in list(daily.keys()):
+        if key in keep:
+            continue
+        if not isinstance(key, str) or not key.endswith(f":{today_key}"):
+            daily.pop(key, None)
 
 
-def _overlap_coefficient(a: set, b: set) -> float:
-    if not a or not b:
-        return 0.0
-    denom = min(len(a), len(b))
-    return len(a & b) / denom if denom else 0.0
+def accumulate_daily_topics(state: dict, rule_id: str, day_key: str, snippets) -> dict:
+    """Accumulate classified topic scores for (rule_id, YYYY-MM-DD) in watcher state."""
+    daily = state.setdefault("dailyTopics", {})
+    if not isinstance(daily, dict):
+        daily = {}
+        state["dailyTopics"] = daily
+    key = daily_topic_state_key(rule_id, day_key)
+    incoming = extract_topic_scores(snippets)
+    merged = merge_topic_scores(daily.get(key) or {}, incoming)
+    if merged:
+        daily[key] = merged
+    return merged
 
 
-def _is_redundant_topic(a: set, b: set) -> bool:
-    return _jaccard_similarity(a, b) >= 0.6 or _overlap_coefficient(a, b) >= 0.65
+def format_topic_summary(rule_task_name: str, bot_name: str, topic_scores: dict) -> str:
+    """
+    Format a clean, generic, client-ready invoice description from classified topic scores
+    (capped at 1-2 top generic topics and MAX_SUMMARY_LENGTH).
+    """
+    base = (rule_task_name or "").strip() or (bot_name or "").strip() or "Work session"
+    try:
+        if not isinstance(topic_scores, dict) or not topic_scores:
+            return base
 
+        ranked = []
+        for order_idx, topic in enumerate(_WORK_TOPICS):
+            kw_map = topic_scores.get(topic["id"])
+            if not isinstance(kw_map, dict) or not kw_map:
+                continue
+            vals = []
+            for v in kw_map.values():
+                try:
+                    vals.append(float(v))
+                except (TypeError, ValueError):
+                    continue
+            total = sum(vals)
+            if total >= _MIN_TOPIC_SCORE:
+                ranked.append((total, len(vals), -order_idx, topic))
 
-def _truncate_clean(text: str, max_len: int = MAX_SUMMARY_LENGTH) -> str:
-    text = re.sub(r"\s+", " ", text).strip()
-    if len(text) <= max_len:
-        return text
-    cut = text[:max_len].rsplit(" ", 1)[0].strip(" ,;:-–—")
-    if not cut:
-        cut = text[:max_len].strip()
-    words = cut.split()
-    while len(words) > 2 and words[-1].lower().strip(",;:-–—") in _TRAILING_DANGLING_WORDS:
-        words.pop()
-    return " ".join(words).strip(" ,;:-–—")
+        if not ranked:
+            return base
+
+        ranked.sort(reverse=True)
+        top_score, _, _, top_topic = ranked[0]
+
+        chosen_label = top_topic["label"]
+        if len(ranked) >= 2:
+            second_score, _, _, second_topic = ranked[1]
+            # Only combine a second topic when it is a strong, distinct signal
+            # (not a weak incidental verb like a lone "fix" next to a domain topic).
+            if second_score >= max(2.5, top_score * 0.45):
+                pair_label = f"{top_topic['short_label']} & {second_topic['short_label']}"
+                if len(f"{base} — {pair_label}") <= MAX_SUMMARY_LENGTH:
+                    chosen_label = pair_label
+
+        candidate = f"{base} — {chosen_label}"
+        if len(candidate) <= MAX_SUMMARY_LENGTH:
+            return candidate
+
+        single_candidate = f"{base} — {top_topic['label']}"
+        if len(single_candidate) <= MAX_SUMMARY_LENGTH:
+            return single_candidate
+
+        return base
+    except Exception:
+        return base
 
 
 def summarize_session_work(rule_task_name: str, bot_name: str, snippets) -> str:
     """
-    Deterministically turn captured Orca session activity snippets into a short,
-    crisp, invoice-ready timesheet description (max ~90 chars).
-    Always falls back safely to `rule_task_name` on empty/low-signal input or error.
+    Deterministically produce a clean, generic, client-ready invoice description
+    anchored on `rule_task_name` (e.g., "Develop Portal Create-Quote Page — Authentication & OAuth").
+    NEVER copies raw conversational chat text, quotes, markdown, branch names, or file paths.
+    Falls back cleanly to `rule_task_name` when no clear high-level work topic matches.
     """
-    fallback = (rule_task_name or "").strip() or (bot_name or "").strip() or "Work session"
+    base = (rule_task_name or "").strip() or (bot_name or "").strip() or "Work session"
     try:
         if not snippets:
-            return fallback
-
-        prefix = _derive_project_prefix(rule_task_name or "", bot_name or "")
-        candidates = []
-
-        for item in snippets:
-            if isinstance(item, str):
-                kind, raw_text = "text", item
-            elif isinstance(item, dict):
-                kind = str(item.get("kind") or "text").strip().lower()
-                raw_text = item.get("text") or item.get("title") or ""
-            else:
-                continue
-
-            cleaned = _clean_snippet_text(raw_text, kind=kind, bot_name=bot_name or "", prefix=prefix)
-            if not cleaned:
-                continue
-
-            priority = _SNIPPET_PRIORITY.get(kind, 3)
-            words = _content_words(cleaned)
-            if not words:
-                continue
-
-            # Favor crisp phrases with action verbs and ideal invoice-line length (16..68 chars)
-            first_word = cleaned.split(None, 1)[0].lower()
-            score = 0
-            if first_word in _ACTION_VERBS:
-                score += 3
-            if 16 <= len(cleaned) <= 68:
-                score += 2
-            elif len(cleaned) <= 90:
-                score += 1
-            if len(words) >= 3:
-                score += 1
-
-            candidates.append({
-                "text": cleaned,
-                "priority": priority,
-                "score": score,
-                "words": words,
-            })
-
-        if not candidates:
-            return fallback
-
-        # Deduplicate semantically overlapping snippets (keep highest priority, then score)
-        candidates.sort(key=lambda c: (c["priority"], c["score"], -abs(len(c["text"]) - 42)), reverse=True)
-        unique = []
-        for cand in candidates:
-            if any(_is_redundant_topic(cand["words"], u["words"]) for u in unique):
-                continue
-            unique.append(cand)
-
-        if not unique:
-            return fallback
-
-        primary = unique[0]["text"]
-        prefix_str = f"{prefix}: " if prefix and not primary.lower().startswith(prefix.lower()) else ""
-        budget = MAX_SUMMARY_LENGTH - len(prefix_str)
-
-        combined = primary
-        primary_already_compound = (" & " in primary) or bool(re.search(r"\band\b", primary, re.I))
-        if len(unique) >= 2 and unique[1]["priority"] >= 2 and not primary_already_compound:
-            second = unique[1]["text"]
-            if _jaccard_similarity(unique[0]["words"], unique[1]["words"]) < 0.35 and _overlap_coefficient(unique[0]["words"], unique[1]["words"]) < 0.5:
-                # Share leading verb cleanly when both start with the same action (e.g. "Add X" + "Add Y" -> "Add X & Y")
-                p1_parts = primary.split(None, 1)
-                p2_parts = second.split(None, 1)
-                if (
-                    len(p1_parts) == 2
-                    and len(p2_parts) == 2
-                    and p1_parts[0].lower() == p2_parts[0].lower()
-                    and p1_parts[0].lower() in _ACTION_VERBS
-                ):
-                    second_join = _lowercase_start_for_join(p2_parts[1])
-                else:
-                    second_join = _lowercase_start_for_join(second)
-
-                candidate_pair = f"{primary} & {second_join}"
-                if len(candidate_pair) <= budget:
-                    combined = candidate_pair
-
-        final_text = _truncate_clean(f"{prefix_str}{combined}", MAX_SUMMARY_LENGTH)
-        return final_text if len(final_text) >= 6 else fallback
+            return base
+        return format_topic_summary(rule_task_name, bot_name, extract_topic_scores(snippets))
     except Exception:
-        return fallback
+        return base
 
 
 def fetch_bot_chats(bot_name: str, cache: dict) -> list:
@@ -1144,6 +1046,12 @@ def poll_once(state: dict):
     ]
 
     rule_states = state.setdefault("rules", {})
+    today_key = local_day_key(now_ts)
+    active_daily_keys = set()
+    for rid, rstate in rule_states.items():
+        if isinstance(rstate, dict) and rstate.get("tracking") and rstate.get("sessionStartedAt") is not None:
+            active_daily_keys.add(daily_topic_state_key(rid, local_day_key(rstate["sessionStartedAt"])))
+    prune_daily_topics(state, today_key, keep_keys=active_daily_keys)
     enabled_rule_ids = set()
     bot_chats_cache = {}
 
@@ -1187,7 +1095,9 @@ def poll_once(state: dict):
             if prev_entry_id not in active_auto_by_id:
                 prev_entry_id = active_auto_by_source.get(prev_source_key.strip().lower())
             if prev_entry_id or prev_source_key.strip().lower() in active_auto_by_source:
-                prev_summary = summarize_session_work(task_name, display_bot, rs.get("sessionSnippets") or [])
+                prev_day_key = local_day_key(rs.get("sessionStartedAt") or now_ts)
+                prev_daily_scores = accumulate_daily_topics(state, rule_id, prev_day_key, rs.get("sessionSnippets") or [])
+                prev_summary = format_topic_summary(task_name, display_bot, prev_daily_scores)
                 _stop_auto_timer(prev_entry_id, prev_source_key, trim_sec=0, note=prev_summary)
             rs["tracking"] = False
             rs["idleSince"] = None
@@ -1218,23 +1128,29 @@ def poll_once(state: dict):
                     rs["sessionStartedAt"] = parse_iso_timestamp(timer_info.get("startTime")) or now_ts
                     rs["sessionSnippets"] = []
             else:
-                rc_start, start_out, _ = run_cmd(
-                    [
-                        CLI_BIN,
-                        "start",
-                        "--client",
-                        client_name,
-                        "--task",
-                        task_name,
-                        "--note",
-                        task_name,
-                        "--auto",
-                        "--source",
-                        source_key,
-                        "--rounding",
-                        str(rounding),
-                    ]
-                )
+                start_cmd = [
+                    CLI_BIN,
+                    "start",
+                    "--client",
+                    client_name,
+                    "--task",
+                    task_name,
+                    "--note",
+                    task_name,
+                    "--auto",
+                    "--merge-today",
+                    "--source",
+                    source_key,
+                ]
+                client_rounding_raw = rule.get("clientRoundingMinutes")
+                if client_rounding_raw is not None:
+                    try:
+                        client_rounding = max(0, int(client_rounding_raw))
+                    except (ValueError, TypeError):
+                        client_rounding = None
+                    if client_rounding is not None and rounding != client_rounding:
+                        start_cmd.extend(["--rounding", str(rounding)])
+                rc_start, start_out, _ = run_cmd(start_cmd)
                 if rc_start == 0:
                     parts = start_out.split()
                     started_id = parts[1] if len(parts) >= 2 else None
@@ -1278,6 +1194,8 @@ def poll_once(state: dict):
                 try:
                     fresh = collect_rule_session_snippets(rule, worktrees, session_started, bot_chats_cache)
                     rs["sessionSnippets"] = merge_session_snippets(rs.get("sessionSnippets") or [], fresh)
+                    session_day_key = local_day_key(session_started)
+                    accumulate_daily_topics(state, rule_id, session_day_key, fresh)
                 except Exception:
                     pass
         else:
@@ -1334,10 +1252,17 @@ def poll_once(state: dict):
                             rs["sessionSnippets"] = merge_session_snippets(rs.get("sessionSnippets") or [], final_fresh)
                         except Exception:
                             pass
-                        summary_note = summarize_session_work(
+                        session_day_key = local_day_key(session_started)
+                        daily_scores = accumulate_daily_topics(
+                            state,
+                            rule_id,
+                            session_day_key,
+                            rs.get("sessionSnippets") or [],
+                        )
+                        summary_note = format_topic_summary(
                             task_name,
                             display_bot,
-                            rs.get("sessionSnippets") or [],
+                            daily_scores,
                         )
                         rc_stop, stop_out, err_stop = _stop_auto_timer(
                             active_entry_id,
@@ -1405,7 +1330,7 @@ def main():
         return
 
     try:
-        state = load_json(STATE_FILE, {"rules": {}, "recentEvents": []})
+        state = load_json(STATE_FILE, {"rules": {}, "recentEvents": [], "dailyTopics": {}})
 
         if "--once" in sys.argv:
             poll_once(state)

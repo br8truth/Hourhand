@@ -795,7 +795,7 @@ struct RuleEditorPopover: View {
                 clientId = vm.activeClients.first?.id ?? ""
                 taskId = visibleTasks(for: clientId).first?.id ?? ""
                 idleGraceSeconds = 45
-                roundingMinutes = defaultRoundingMinutes
+                roundingMinutes = vm.client(for: clientId)?.roundingMinutes ?? defaultRoundingMinutes
                 isEnabled = true
                 DispatchQueue.main.async {
                     isNameFocused = true

@@ -8,6 +8,33 @@ Inspired by native macOS time trackers and designed from the ground up for macOS
   <img src="docs/screenshots/timelog.png" alt="Hourhand Time Log — macOS 26 Liquid Glass UI with live active timer, multi-day entries, and Auto-tracked badges" width="900" />
 </p>
 
+## Quick Install (macOS)
+
+Install Hourhand on **macOS 26+ (Tahoe)** with a single command (requires Xcode Command Line Tools — `xcode-select --install`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/br8truth/Hourhand/main/install.sh | bash
+```
+
+This builds Release binaries from source and installs:
+- **`/Applications/Hourhand.app`** — Native macOS 26 Liquid Glass app with HIG-aligned themed Dock icons
+- **`~/.local/bin/hourhand-cli`** — Companion CLI for scripting, status, exports, and vault maintenance
+- **Optional Orca auto-tracker LaunchAgent** ([`Scripts/orca-watcher.py`](./Scripts/orca-watcher.py)) — Installed automatically only if Orca is detected on your Mac
+
+> Want to inspect the script before running it? Read [`install.sh`](./install.sh) directly.
+
+### Manual Clone & Build
+
+Prefer to clone and build yourself?
+
+```bash
+git clone https://github.com/br8truth/Hourhand.git
+cd Hourhand
+./Scripts/bundle-app.sh
+```
+
+> **Note:** On macOS setups with Command Line Tools only (without full Xcode), `bundle-app.sh` automatically selects `/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` if present. To sign with a custom Developer ID certificate instead of ad-hoc signing, set `HOURHAND_CODESIGN_IDENTITY="Developer ID Application: ..."`.
+
 ## Screenshots
 
 | **Time Log & Active Timer** | **Interactive Period Analytics** |
@@ -37,19 +64,7 @@ Inspired by native macOS time trackers and designed from the ground up for macOS
 - **Swift 6.2+** / Xcode Command Line Tools (`swift build`, `swift test`)
 - **Python 3** (standard library only — required only if using the optional Orca auto-tracker)
 
-## Build & Install
-
-Clone the repository and run the bundle script to build Release binaries (`Hourhand` and `hourhand-cli`), generate the HIG-aligned `AppIcon.icns` and themed Dock icons, sign the app bundle, and install `/Applications/Hourhand.app`, `~/.local/bin/hourhand-cli`, and the optional LaunchAgent:
-
-```bash
-git clone https://github.com/br8truth/Hourhand.git
-cd Hourhand
-./Scripts/bundle-app.sh
-```
-
-> **Note:** On macOS setups with Command Line Tools only (without full Xcode), `bundle-app.sh` automatically selects `/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` if present. To sign with a custom Developer ID certificate instead of ad-hoc signing, set `HOURHAND_CODESIGN_IDENTITY="Developer ID Application: ..."`.
-
-### Running Tests
+## Running Tests
 
 ```bash
 # Swift unit & integration tests (HourhandCore, CLI security, durability, billing parity, exporters)
@@ -119,6 +134,7 @@ Hourhand is structured as a zero-dependency Swift Package (`Package.swift`) with
 
 ```text
 Hourhand/
+├── install.sh               # One-line macOS quick installer
 ├── Package.swift
 ├── Sources/
 │   ├── HourhandCore/        # Shared domain library (linked against system libsqlite3)

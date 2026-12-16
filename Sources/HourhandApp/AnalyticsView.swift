@@ -161,6 +161,7 @@ struct AnalyticsView: View {
         for e in vm.entries {
             hasher.combine(e.id)
             hasher.combine(e.updatedAt.timeIntervalSinceReferenceDate)
+            hasher.combine(e.roundingMinutesOverride)
             if e.isActive {
                 hasher.combine(nowTick)
             }
@@ -169,6 +170,8 @@ struct AnalyticsView: View {
         for c in vm.clients {
             hasher.combine(c.id)
             hasher.combine(c.updatedAt.timeIntervalSinceReferenceDate)
+            hasher.combine(c.roundingMinutes)
+            hasher.combine(c.defaultHourlyRate)
         }
         hasher.combine(vm.tasks.count)
         for t in vm.tasks {
